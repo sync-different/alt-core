@@ -464,6 +464,25 @@ public class WebServer extends AbstractService {
         }
     }
 
+    // SECURITY (#3728): may this session read `path` through the legacy non-/cass base64
+    // direct-serve branch (/<base64(path)>.<ext>)? Needs a full session (a public-link token is a
+    // per-file capability, #3142, and that branch runs before the public-link scope check), the path
+    // inside the allowed dirs, and the folder ACL (#3111) allowing the user; admins bypass the ACL.
+    // Before this, any session could read an ACL-denied file here, and viewimg2.htm handed out the URL.
+    boolean b64ServeAllowed(String path, String sAuthUUID, boolean bUserAuthenticated) {
+        try {
+            if (!bUserAuthenticated || sAuthUUID == null || sAuthUUID.isEmpty()) return false;
+            UserSession us = uuidmap.get(sAuthUUID);
+            if (us == null || us.isPublicLink()) return false;
+            if (!isPathWithinAllowedDirs(path)) return false;
+            if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) return true;
+            String folder = new File(path).getParent();
+            return folder != null && userCanReadFolder(folder, us.getUsername(), false);
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     boolean userCanReadFolder(String decodedFolder, String user, boolean isAdmin) {
         if (isAdmin) return true;
         try {
@@ -2210,16 +2229,12 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                             // traversal — an unauthenticated arbitrary file read. Require an
                             // authenticated session AND canonical-path containment, matching the
                             // /cass/<base64> branch's isPathWithinAllowedDirs guard.
-                            if (bUserAuthenticated && isPathWithinAllowedDirs(sPathDec_test)) {
+                            // #3728: also enforce the folder ACL and refuse public-link tokens.
+                            if (b64ServeAllowed(sPathDec_test, sAuthUUID, bUserAuthenticated)) {
                                 sPathDec = sPathDec_test;
                             } else {
-                                if (!bUserAuthenticated) {
-                                    pw("[b64-serve] SECURITY: blocked unauthenticated direct file serve from "
-                                        + s.getInetAddress().getHostAddress() + " path=" + sPathDec_test);
-                                } else {
-                                    log("SECURITY: direct-serve path outside allowed dirs: " + sPathDec_test
-                                        + " from " + s.getInetAddress().getHostAddress(), 0);
-                                }
+                                pw("[b64-serve] SECURITY: direct file serve refused (no full session, outside allowed dirs, or folder ACL) path="
+                                    + sPathDec_test);
                                 sPathDec = "invalid1";
                             }
                         }
@@ -5194,7 +5209,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // openfolder.htm
 // ***************************************************
                     if (fname.contains("openfolder.htm") || fname.contains("openfolder.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3728): legacy, leaks LAN IP + path; admin only
                         if (sFoo2.equals("")) {
                             sFoo2 = sFileType;
                             p("Foo blank. Replacing with filetype...: '" + sFoo2 + "'");
@@ -5233,7 +5248,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // sendfile.htm
 // ***************************************************
-                    if (fname.contains("sendfile.htm") && bUserAuthenticated) {   // SECURITY: auth gate (#3130)
+                    if (fname.contains("sendfile.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728)
                         if (sFoo2.equals("")) {
                             sFoo2 = sFileType;
                             p("Foo blank. Replacing with filetype...: '" + sFoo2 + "'");
@@ -5323,7 +5338,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // openfile.htm
 // ***************************************************
-                    if (fname.contains("openfile.htm") && bUserAuthenticated) {   // SECURITY: auth gate (#3130)
+                    if (fname.contains("openfile.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728)
                         if (sFoo2.equals("")) {
                             sFoo2 = sFileType;
                             p("Foo blank. Replacing with filetype...: '" + sFoo2 + "'");
@@ -5359,7 +5374,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // viewimg2.htm
 // ***************************************************
-                    if ((fname.contains("viewimg2.htm") || fname.contains("sendimg2.htm")) && bUserAuthenticated) {   // SECURITY: auth gate (#3130)
+                    if ((fname.contains("viewimg2.htm") || fname.contains("sendimg2.htm")) && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728): handed out ACL-bypass URLs
                         UserSession us = uuidmap.get(sAuthUUID);
                         if(us != null && us.isRemote()){
                             sRedirectBulkerURL = "viewimg.htm?md5=" + sNamer;
