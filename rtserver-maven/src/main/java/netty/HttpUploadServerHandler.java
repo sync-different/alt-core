@@ -143,6 +143,11 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
 
     private final StringBuilder responseContent = new StringBuilder();
 
+    // SECURITY (#3732): who is uploading (set by the POST auth gate), and whether the folder ACL
+    // refused this upload's targetFolder (the response is then 403 and nothing is saved).
+    private String uploadUser = null;
+    private boolean uploadForbidden = false;
+
     private static final HttpDataFactory factory =
             new DefaultHttpDataFactory(DefaultHttpDataFactory.MINSIZE); // Disk if size exceed
 
@@ -235,8 +240,21 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                     }
                 }
                 boolean authenticated = false;
+                uploadUser = null;
+                uploadForbidden = false;
                 if (authUuid != null && HttpUploadServer.uuidmap != null) {
-                    authenticated = HttpUploadServer.uuidmap.get(authUuid) != null;
+                    Object sessObj = HttpUploadServer.uuidmap.get(authUuid);
+                    authenticated = sessObj != null;
+                    if (sessObj instanceof javaapplication1.UserSession) {
+                        javaapplication1.UserSession us = (javaapplication1.UserSession) sessObj;
+                        // SECURITY (#3732): a public-link token is a read-only, per-file capability
+                        // (#3142). It must never be able to upload.
+                        if (us.isPublicLink()) {
+                            authenticated = false;
+                        } else {
+                            uploadUser = us.getUsername();
+                        }
+                    }
                 }
                 if (!authenticated) {
                     FullHttpResponse resp = new DefaultFullHttpResponse(
@@ -430,6 +448,25 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                             targetFolder = null;
                         }
                     }
+                    // SECURITY (#3732): enforce the folder ACL on WRITE. Before this, any session could
+                    // drop files into a folder whose .acl.hivebot denied it (ProcessorService only checked
+                    // that the folder is under a scan root, and the .meta doesn't record the uploader).
+                    if (targetFolder != null && !targetFolder.isEmpty()) {
+                        String decodedTarget = targetFolder;
+                        try { decodedTarget = java.net.URLDecoder.decode(targetFolder, "UTF-8"); } catch (Exception ex) { }
+                        boolean uploaderIsAdmin = false;
+                        try {
+                            utils.User u = (uploadUser != null) ? utils.UserCollection.getInstance().getUsersByName(uploadUser) : null;
+                            uploaderIsAdmin = (u != null && "admin".equals(u.getRole()));
+                        } catch (Exception ex) { }
+                        if (!javaapplication1.WebServer.folderAclAllows(decodedTarget, uploadUser, uploaderIsAdmin, 'w')) {
+                            System.err.println("SECURITY: upload refused, no write permission on targetFolder for user="
+                                    + uploadUser + " folder=" + decodedTarget);
+                            responseContent.append("\r\nSECURITY ERROR: no write permission for the target folder\r\n");
+                            uploadForbidden = true;
+                            return;
+                        }
+                    }
 
                     if(isChunked) {
                         Integer chunkIndex = Integer.parseInt(formData.get("dzchunkindex")) + 1;
@@ -567,7 +604,7 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
 
         // Build the response object.
         FullHttpResponse response = new DefaultFullHttpResponse(
-                HttpVersion.HTTP_1_1, HttpResponseStatus.OK, buf);
+                HttpVersion.HTTP_1_1, uploadForbidden ? HttpResponseStatus.FORBIDDEN : HttpResponseStatus.OK, buf); // #3732
         response.headers().set(CONTENT_TYPE, "text/plain; charset=UTF-8");
         // Use the same allowlist logic as channelRead0() — mirror only
         // same-host + known dev origins with Allow-Credentials:true to prevent

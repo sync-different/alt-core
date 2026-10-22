@@ -496,6 +496,14 @@ public class WebServer extends AbstractService {
     }
 
     boolean userCanReadFolder(String decodedFolder, String user, boolean isAdmin) {
+        return folderAclAllows(decodedFolder, user, isAdmin, 'r');
+    }
+
+    // Folder ACL evaluation (#3111), shared by reads ('r') and, since the 8087 upload fix, writes
+    // ('w'). Same rules for both: open when no .acl.hivebot governs the folder (local file, or the
+    // nearest depth="*" ancestor up to a scan root); admins bypass; a governing ACL that doesn't list
+    // the user denies; fail closed if an ACL can't be read. Static so the Netty upload handler can use it.
+    public static boolean folderAclAllows(String decodedFolder, String user, boolean isAdmin, char need) {
         if (isAdmin) return true;
         try {
             java.util.Set<String> scanRoots = loadScanRootsForAcl();
@@ -531,15 +539,15 @@ public class WebServer extends AbstractService {
             String v = gov.getProperty(user);
             if (v == null) return false;                     // ACL governs and user not listed -> deny
             String perm = v.split(",")[0].trim();
-            return perm.contains("r");                       // r or rw
+            return perm.indexOf(need) >= 0;                  // 'r' -> r or rw; 'w' -> rw
         } catch (Throwable e) {
-            pw("[acl] userCanReadFolder error for " + decodedFolder + ": " + e);
+            pw("[acl] folder ACL error for " + decodedFolder + " (need " + need + "): " + e);
             return false;                                    // fail closed when an ACL load fails
         }
     }
 
     // Scan roots (decoded) from www-rtbackup.properties -> scandir file, for ACL ancestor walk.
-    java.util.Set<String> loadScanRootsForAcl() {
+    static java.util.Set<String> loadScanRootsForAcl() {
         java.util.Set<String> roots = new java.util.HashSet<String>();
         try {
             File cfg = new File(appendage + "../scrubber/config/www-rtbackup.properties");
