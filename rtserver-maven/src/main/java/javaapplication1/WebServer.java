@@ -3302,7 +3302,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("getscannewsack.fn")){
+                    if (fname.contains("getscannewsack.fn") && bUserAuthenticated){ // SECURITY (#3722): was ungated (anon state change)
 
                         for(String path: sFolder.split(";")){
                             path=URLEncoder.encode(path, "UTF-8").replaceAll("\\+", "%20");
@@ -3487,7 +3487,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 //********************************
 //  Retorna el modo de scan tree
 //********************************
-                    if(fname.contains("getscanmode.fn")){
+                    if(fname.contains("getscanmode.fn") && bUserAuthenticated){ // SECURITY (#3722): was ungated
                         outFile.write(String.valueOf(scanTreeMode).getBytes());
                         outFile.close();
                     }
@@ -3632,11 +3632,11 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // getauthtoken.fn (mobile)
 // ***************************************************
 
-                    if (fname.contains("getauthtoken.fn")) {
-                        if(bUserAuthenticated){
-                            outFile.write(sAuthUUID.getBytes());
-                            outFile.close();
-                        }
+                    // SECURITY (#3722): disabled. Echoing the session uuid handed the HttpOnly cookie to page
+                    // JavaScript, so any XSS became session theft. Only the unused abc.alterante.com relay
+                    // called it (uiv5 and alt-mobile-ti don't).
+                    if (fname.contains("getauthtoken.fn") && bUserAuthenticated) {
+                        pw("getauthtoken.fn: disabled (#3722)");
                     }
 
 
@@ -3876,7 +3876,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                     sUser = us.getUsername();
                                     UserCollection uc = UserCollection.getInstance();
                                     User user = uc.getUsersByName(sUser);
-                                    if(user.getRole().equals("admin")){
+                                    if(user != null && "admin".equals(user.getRole())){ // #3722: NPE when the session's user was deleted
                                         isAdmin = true;
                                     }
 
@@ -7695,7 +7695,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
                     if (fname.contains("checkuseruuid.fn")) {
                         if (bUserAuthenticated) {
-                        UserSession userSession = uuidmap.get(sUUID);
+                        // SECURITY (#3722): answer only for the token that authenticated this request. A cookie
+                        // session plus ?uuid=<other> used to reveal whose token <other> is. The Netty client check
+                        // (?uuid=<token>, no cookie) still works: there sAuthUUID == sUUID.
+                        UserSession userSession = (sUUID.isEmpty() || sUUID.equals(sAuthUUID)) ? uuidmap.get(sAuthUUID) : null;
                         if(userSession != null){
                             byte[] kk = userSession.getUsername().getBytes();
                             outFile.write(kk);
@@ -9260,7 +9263,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): leaks share token, admin only
                         ShareController shareCollection = ShareController.getInstance();
                         ShareToken share = shareCollection.getStoredShareToken(shareKey);
-                        String outputString = createInvitationModal(share);
+                        String outputString = (share != null) ? createInvitationModal(share) : "error"; // #3722: NPE on unknown share
                         byte[] kk = outputString.getBytes();
                         outFile.write(kk);
                         outFile.close();
@@ -9725,8 +9728,8 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                 if(allowremote.equals("true")){
                                     accessText = "<div>To access, click on this link:<br><br>"
                                             + "Web:<br>https://web.alterante.com/cass/index.htm?cluster=" + getClusterID() + "<br><br>"
-                                            + "iPhone/iPad:<br>alterante://access?token=" + share.getShare_token() + "<br><br>"
-                                            + "Android:<br>http://alterante/access?token=" + share.getShare_token() + "<br><br>"
+                                            + "iPhone/iPad:<br>alterante://access?token=" + (share != null ? share.getShare_token() : "") + "<br><br>" // #3722: NPE on unknown share
+                                            + "Android:<br>http://alterante/access?token=" + (share != null ? share.getShare_token() : "") + "<br><br>"
                                             + "-<br>"
                                             + "Having trouble?<br>"
                                             + "If you already installed Alterante app on your device and you cannot access through the previous link, try to copy/paste it on your mobile browser.<br><br>";
@@ -9976,7 +9979,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     if (fname.contains("chat_clear.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3722): wipes the GLOBAL chat; admin only (uiv5 documents it as admin-only)
                             UserSession us = uuidmap.get(sAuthUUID);
                             if (us != null && us.isRemote()) {
                                 p("REMOTE CHAT CLEAR ");
