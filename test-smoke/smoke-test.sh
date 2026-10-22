@@ -25,6 +25,7 @@
 #   ./smoke-test-phase13.sh      # Admin user management CRUD (19 tests)
 #   ./smoke-test-phase15.sh      # Admin file types (18 tests)
 #   ./smoke-test-phase16.sh      # File types end to end: scan/index/transcode/stream (10 tests)
+#   ./smoke-test-phase14-ffmpeg-rce.sh # ffmpeg filename command-injection RCE (2 tests; needs ffmpeg, ~2 min)
 #
 
 set -euo pipefail
@@ -104,6 +105,7 @@ run_phase "smoke-test-phase12.sh" "Phase 12"
 run_phase "smoke-test-phase13.sh" "Phase 13"
 run_phase "smoke-test-phase15.sh" "Phase 15"
 run_phase "smoke-test-phase16.sh" "Phase 16"
+run_phase "smoke-test-phase14-ffmpeg-rce.sh" "Phase 14"
 run_phase "smoke-test-phase9.sh" "Phase 9"
 
 # Final summary — aggregate from the totals file each phase wrote to.
