@@ -235,6 +235,64 @@ public class WebServer extends AbstractService {
         return b.toString();
     }
 
+    // SECURITY (#3734): CSRF defence via Fetch Metadata. These endpoints change state on a plain GET,
+    // and the session cookie is SameSite=Lax (sent on top-level cross-site navigation), so a link
+    // opened by a logged-in admin could act as them. A request the browser marks as cross-site runs
+    // as anonymous, so every existing auth gate refuses it. uiv5 is same-origin; native clients
+    // (alt-mobile-ti, curl, scripts) send no Fetch-Metadata and are unaffected.
+    static final java.util.Set<String> CSRF_PROTECTED = new java.util.HashSet<>(java.util.Arrays.asList(
+        "adduser.fn", "deluser.fn", "setuserpassword.fn", "setuseremail.fn", "setadminpassword.fn",
+        "setfolderperm.fn", "setfolder-json.fn", "doshare.fn", "doshare_webapp.fn", "removeshare.fn",
+        "invitation.fn", "invitation_webapp.fn", "sendfile.php", "testemail.fn", "shutdown.fn",
+        "startscan.fn", "initscan.fn", "reloadconfig.fn", "integritycheck.fn", "chat_clear.fn",
+        "chat_push.fn", "applytags.fn", "getscannewsack.fn", "gen_public.fn", "logout.fn",
+        "serverupdateproperty.fn", "setfiletypes-json.fn", "setup.htm", "setconfig.htm", "bulker.php",
+        "addmulticluster.fn", "removemulticluster.fn", "saveloginmulticluster.fn",
+        "savepropertymulticluster.fn", "fbpublish.fn", "openfile.fn"));
+
+    // Record the request headers the CSRF check needs: [0]=Sec-Fetch-Site [1]=Origin [2]=Referer
+    // [3]=Host [4]=X-Forwarded-Host. One call per header line keeps handleClient() small.
+    static void noteCsrfHeader(String[] h, String line) {
+        if (line == null) return;
+        int c = line.indexOf(':');
+        if (c <= 0) return;
+        String k = line.substring(0, c).trim().toLowerCase();
+        String v = line.substring(c + 1).trim();
+        if (k.equals("sec-fetch-site")) h[0] = v.toLowerCase();
+        else if (k.equals("origin")) h[1] = v;
+        else if (k.equals("referer")) h[2] = v;
+        else if (k.equals("host")) h[3] = v;
+        else if (k.equals("x-forwarded-host")) h[4] = v;
+    }
+
+    // "https://a.b:8081/x" or "a.b:8081" -> "a.b" (lowercased; IPv6 literals kept in brackets).
+    static String csrfHostOf(String v) {
+        if (v == null) return null;
+        String s = v.trim();
+        int i = s.indexOf("://");
+        if (i >= 0) s = s.substring(i + 3);
+        int j = s.indexOf('/');
+        if (j >= 0) s = s.substring(0, j);
+        if (s.startsWith("[")) { int e = s.indexOf(']'); return (e > 0 ? s.substring(0, e + 1) : s).toLowerCase(); }
+        int p = s.lastIndexOf(':');
+        if (p >= 0) s = s.substring(0, p);
+        return s.toLowerCase();
+    }
+
+    static boolean isCrossSiteRequest(String[] h) {
+        String sfs = h[0];
+        if (sfs != null) {
+            // "same-site" is refused too: tunnels share *.hivebot.cc, so another customer's subdomain is same-site.
+            return !(sfs.equals("same-origin") || sfs.equals("none"));
+        }
+        String host = csrfHostOf(h[3]), fwd = csrfHostOf(h[4]);
+        String src = (h[1] != null) ? h[1] : h[2];   // Origin, else Referer
+        if (src == null || src.isEmpty()) return false;   // no browser signal: native client / script
+        if (src.equals("null")) return true;               // opaque origin (sandboxed frame, data: URL)
+        String sh = csrfHostOf(src);
+        return !(sh != null && (sh.equals(host) || sh.equals(fwd)));
+    }
+
     // #3730: the endpoint a request targets = last path segment of the request target, before '?'.
     // Dispatch compares handler names against this with equals(), instead of fname.contains(), so a
     // name that only appears in the query string (or as a substring of another name) no longer
@@ -1786,6 +1844,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
         boolean bLinux = false;
         boolean bMobile = false;
         boolean bAltRequestHeader = false;   // "X-Alt-Request: 1" — CSRF guard for state-changing uiv5 GETs (setfiletypes-json.fn)
+        String[] csrfH = new String[5];      // #3734 Fetch-Metadata headers, filled by noteCsrfHeader()
         boolean bIpad = false;
         boolean bIphone = false;
         boolean bAndroid = false;
@@ -1959,6 +2018,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 if (text2.regionMatches(true, 0, "X-Alt-Request:", 0, 14) && text2.substring(14).trim().equals("1")) {
                     bAltRequestHeader = true;
                 }
+                noteCsrfHeader(csrfH, text2);   // #3734
 
                 if (text2.contains("User-Agent:")) {
                     //p("agent: '" + text2 + "'");
@@ -3306,6 +3366,12 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // SECURITY (#3142): a public-link token is a per-file serving capability, not a full
                     // session. Confine it to the file-serving endpoints; for anything else it is treated
                     // as unauthenticated (so it cannot browse/search/enumerate as the target user).
+                    // SECURITY (#3734): a cross-site request to a state-changing endpoint runs as anonymous.
+                    if (CSRF_PROTECTED.contains(epName) && isCrossSiteRequest(csrfH)) {
+                        pw("[csrf] cross-site request to " + epName + " refused (#3734)");
+                        bUserAuthenticated = false;
+                        sAuthUUID = "";
+                    }
                     if (bUserAuthenticated && sAuthUUID != null) {
                         UserSession usPub = uuidmap.get(sAuthUUID);
                         // SECURITY (#3715, hardens #3142): match the scope against the request PATH only,
