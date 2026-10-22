@@ -235,6 +235,18 @@ public class WebServer extends AbstractService {
         return b.toString();
     }
 
+    // #3730: the endpoint a request targets = last path segment of the request target, before '?'.
+    // Dispatch compares handler names against this with equals(), instead of fname.contains(), so a
+    // name that only appears in the query string (or as a substring of another name) no longer
+    // selects a handler. That was the root cause of #3715 and #3720.
+    static String endpointOf(String target) {
+        if (target == null) return "";
+        int q = target.indexOf('?');
+        String p = (q >= 0) ? target.substring(0, q) : target;
+        int s = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+        return (s >= 0) ? p.substring(s + 1) : p;
+    }
+
     // SECURITY (#3727, relates #3265): legacy static pages that must NEVER be served via the generic
     // file-serving fallthrough. The handler dispatch is case-sensitive but the filesystem is not, so a
     // case variant (e.g. /cass/GetConfig.htm) would otherwise dodge the (gated) handler and serve the
@@ -2047,6 +2059,9 @@ class Worker extends WebServer implements HttpConstants, Runnable {
             if (fname.startsWith(File.separator)) {
                 fname = fname.substring(1);
             }
+            // #3730: compute the targeted endpoint once, from the path only. Every handler below
+            // matches on epName.equals(...) rather than fname.contains(...).
+            final String epName = endpointOf(fname);
 
 
             //File targ = new File(WebServer.root, fname);
@@ -2063,7 +2078,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 boolean bProcess = false;
 
 
-                if (fname.contains("fileexist.fn")||fname.contains("cass") && !fname.contains("cassvault")) {
+                if (epName.equals("fileexist.fn")||fname.contains("cass") && !fname.contains("cassvault")) {
 
                     if (!fname.contains(".") && !fname.contains("backup") && !fname.contains("uiv5" + File.separator + "dist")) {
                         String fname2 = fname.substring(5,fname.length());
@@ -2098,20 +2113,20 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
 
 
-                        if (fname.contains("login.fn") ||
-                                fname.contains("query.fn") ||
-                                fname.contains("getfile.fn") ||
-                                fname.contains("applytags.fn") ||
-                                fname.contains("suggest.fn") ||
-                                fname.contains("echoClient5.htm") ||
-                                fname.contains("viewimg2.htm") ||
-                                fname.contains("sendimg2.htm") ||
-                                fname.contains("welcome.htm") ||
-                                fname.contains("about.htm") ||
-                                fname.contains("shares.htm") ||
-                                fname.contains("eula.htm") ||
-                                fname.contains("bulker.php") ||
-                                fname.contains("setup.htm")) {
+                        if (epName.equals("login.fn") ||
+                                epName.equals("query.fn") ||
+                                epName.equals("getfile.fn") ||
+                                epName.equals("applytags.fn") ||
+                                epName.equals("suggest.fn") ||
+                                epName.equals("echoClient5.htm") ||
+                                epName.equals("viewimg2.htm") ||
+                                epName.equals("sendimg2.htm") ||
+                                epName.equals("welcome.htm") ||
+                                epName.equals("about.htm") ||
+                                epName.equals("shares.htm") ||
+                                epName.equals("eula.htm") ||
+                                epName.equals("bulker.php") ||
+                                epName.equals("setup.htm")) {
                             String sName = fname;
                             if (fname.contains("?")) sName = fname.substring(0,fname.indexOf("?"));
                             String sType = "";
@@ -2155,43 +2170,43 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                             }
                         }
 
-                        if (fname.contains(".php") ||
-                                fname.contains(".fn") ||
-                                fname.contains("nodestats.htm") ||
-                                fname.contains("shares.htm") ||
-                                fname.contains("echoClient5.htm") ||
-                                fname.contains("getconfig.htm") ||
-                                fname.contains("setconfig.htm") ||
-                                fname.contains("auth.htm") ||
-                                fname.contains("setup.htm") ||
-                                fname.contains("about.htm") ||
-                                fname.contains("welcome.htm")||
-                                fname.contains("viewimg2.htm") ||
-                                fname.contains("sendimg2.htm") ||
-                                fname.contains("fileexist.fn")||
-                                fname.contains("initscan.fn")||
-                                fname.contains("startscan.fn")||
-                                fname.contains("getfolders.fn")||
-                                fname.contains("gettranslate_json.fn")||
-                                fname.contains("gettranscribestatus.fn")||
-                                fname.contains("integritycheck.fn")||
-                                fname.contains("getfolders-json.fn")||
-                                fname.contains("getfolders_json.fn")||
-                                fname.contains("getscannews.fn")||
-                                fname.contains("getscannewsack.fn")||
-                                fname.contains("getscanmode.fn") ||
-                                fname.contains("query.fn") ||
-                                fname.contains("openfile.htm") ||
-                                fname.contains("sendfile.htm")||
-                                fname.contains("openfolder.htm")||
-                                fname.contains("openfolder.fn")||
+                        if (epName.endsWith(".php") || // #3730: path-based, the query string cannot route
+                                epName.endsWith(".fn") ||
+                                epName.equals("nodestats.htm") ||
+                                epName.equals("shares.htm") ||
+                                epName.equals("echoClient5.htm") ||
+                                epName.equals("getconfig.htm") ||
+                                epName.equals("setconfig.htm") ||
+                                epName.equals("auth.htm") ||
+                                epName.equals("setup.htm") ||
+                                epName.equals("about.htm") ||
+                                epName.equals("welcome.htm")||
+                                epName.equals("viewimg2.htm") ||
+                                epName.equals("sendimg2.htm") ||
+                                epName.equals("fileexist.fn")||
+                                epName.equals("initscan.fn")||
+                                epName.equals("startscan.fn")||
+                                epName.equals("getfolders.fn")||
+                                epName.equals("gettranslate_json.fn")||
+                                epName.equals("gettranscribestatus.fn")||
+                                epName.equals("integritycheck.fn")||
+                                epName.equals("getfolders-json.fn")||
+                                epName.equals("getfolders_json.fn")||
+                                epName.equals("getscannews.fn")||
+                                epName.equals("getscannewsack.fn")||
+                                epName.equals("getscanmode.fn") ||
+                                epName.equals("query.fn") ||
+                                epName.equals("openfile.htm") ||
+                                epName.equals("sendfile.htm")||
+                                epName.equals("openfolder.htm")||
+                                epName.equals("openfolder.fn")||
                                 fname.contains("navbar2")||
-                                fname.contains("eula.htm")||
-                                fname.contains("getvideo.m3u8")||
-                                fname.contains("getts.fn")||
-                                fname.contains("nodeinfo.fn")||
-                                fname.contains("invitation_webapp.fn")||
-                                fname.contains("index.htm")){
+                                epName.equals("eula.htm")||
+                                epName.equals("getvideo.m3u8")||
+                                epName.equals("getts.fn")||
+                                epName.equals("nodeinfo.fn")||
+                                epName.equals("invitation_webapp.fn")||
+                                epName.equals("index.htm")){
                             genFile = true;
                         }
                     }
@@ -3287,7 +3302,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         UserSession usPub = uuidmap.get(sAuthUUID);
                         // SECURITY (#3715, hardens #3142): match the scope against the request PATH only,
                         // not the raw target. `fname` still carries the query string here, so the old
-                        // `fname.contains("getfile.fn")` let a public-link token escape its scope on ANY
+                        // `epName.equals("getfile.fn")` let a public-link token escape its scope on ANY
                         // endpoint simply by appending `?x=getfile.fn` (e.g. /cass/query.fn?x=getvideo.m3u8).
                         // Compare the path basename with endsWith so the query string can't widen the scope.
                         String pubPath = fname;
@@ -3302,7 +3317,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("getscannewsack.fn") && bUserAuthenticated){ // SECURITY (#3722): was ungated (anon state change)
+                    if (epName.equals("getscannewsack.fn") && bUserAuthenticated){ // SECURITY (#3722): was ungated (anon state change)
 
                         for(String path: sFolder.split(";")){
                             path=URLEncoder.encode(path, "UTF-8").replaceAll("\\+", "%20");
@@ -3313,7 +3328,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                     }
 
-                    if (fname.contains("index.htm") && !fname.contains("index.html")){
+                    if (epName.equals("index.htm") && !fname.contains("index.html")){
                         if (bLegacyUI) {
                             File f = new File (root + File.separator + "cass/index_static.htm");
                             String sBuffer = loadFileStr(f);
@@ -3370,7 +3385,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // scan se informan a la UI para actualizar los datos ya mostrados en pantalla.
 // ***************************************************
 
-                    if (fname.contains("getscannews.fn") && bUserAuthenticated) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("getscannews.fn") && bUserAuthenticated) {   // SECURITY: auth gate (Group B)
                         String result="";
                         try{
                             synchronized(CacheMetadataWeb.getInstance().getScanMap()){
@@ -3487,14 +3502,14 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 //********************************
 //  Retorna el modo de scan tree
 //********************************
-                    if(fname.contains("getscanmode.fn") && bUserAuthenticated){ // SECURITY (#3722): was ungated
+                    if(epName.equals("getscanmode.fn") && bUserAuthenticated){ // SECURITY (#3722): was ungated
                         outFile.write(String.valueOf(scanTreeMode).getBytes());
                         outFile.close();
                     }
 // ***************************************************
 // Se inicializan variables globales para scan
 // ***************************************************
-                    if (fname.contains("initscan.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("initscan.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         CacheMetadataWeb.getInstance().clearScan();
                         outFile.close();
                     }
@@ -3503,7 +3518,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // shutdown
 // *******
 
-                    if (fname.contains("shutdown.fn")) {
+                    if (epName.equals("shutdown.fn")) {
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
                             boolean isAdmin = false;
@@ -3525,7 +3540,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // reloadconfig.fn — admin-only, triggers immediate config reload.
                     // Useful because the background reloader only picks up changes
                     // within 30s; admins can force a reload via this endpoint.
-                    if (fname.contains("reloadconfig.fn")) {
+                    if (epName.equals("reloadconfig.fn")) {
                         String result = "{\"status\":\"unauthorized\"}";
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -3555,7 +3570,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // Se inicia scan del disco duro
 // ***************************************************
-                    if (fname.contains("startscan.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("startscan.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         sFolder = URLDecoder.decode(sFolder, "UTF-8");
                         CacheMetadataWeb.getInstance().startScan(sFolder,scanTreeVelocity, scanTreeVariant, scanTreeMode, bWindowsServer);
                         outFile.close();
@@ -3569,7 +3584,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // Esta función sirve para controlar si efectivamente existe un arcvhivo determinado en
 // un nodo determinado.
 // ***************************************************
-                    if (fname.contains("fileexist.fn")) {
+                    if (epName.equals("fileexist.fn")) {
                         // Allow authenticated users OR internal server-to-server calls
                         // Internal calls use sfileexist= param and come from own IP/localhost
                         // SECURITY (#3126): the old gate trusted any loopback peer (bLocalCall),
@@ -3622,7 +3637,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // getcluster.fn (mobile)
 // ***************************************************
 
-                    if (fname.contains("getcluster.fn")) {
+                    if (epName.equals("getcluster.fn")) {
                         String clusterid = getClusterID();
                         outFile.write(clusterid.getBytes());
                         outFile.close();
@@ -3635,7 +3650,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // SECURITY (#3722): disabled. Echoing the session uuid handed the HttpOnly cookie to page
                     // JavaScript, so any XSS became session theft. Only the unused abc.alterante.com relay
                     // called it (uiv5 and alt-mobile-ti don't).
-                    if (fname.contains("getauthtoken.fn") && bUserAuthenticated) {
+                    if (epName.equals("getauthtoken.fn") && bUserAuthenticated) {
                         pw("getauthtoken.fn: disabled (#3722)");
                     }
 
@@ -3644,7 +3659,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // serverproperty.fn (mobile)
 // ***************************************************
 
-                    if (fname.contains("serverproperty.fn")) {
+                    if (epName.equals("serverproperty.fn")) {
                         if (bUserAuthenticated){
                             // SECURITY (#3719): allowlist readable keys. The old code returned ANY key,
                             // so a non-admin could read `password`, `root`, etc. uiv5 only reads allowremote.
@@ -3665,7 +3680,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // serverupdateproperty.fn
 // ***************************************************
 
-                    if (fname.contains("serverupdateproperty.fn")) {
+                    if (epName.equals("serverupdateproperty.fn")) {
                         // SECURITY (#3719): admin + X-Alt-Request CSRF guard. Writing www-server.properties
                         // on a plain GET let any link an admin opened (SameSite=Lax) set root/allowremote/
                         // port/etc. uiv5 does not call this endpoint, so requiring the header is free.
@@ -3685,7 +3700,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // getmulticlusters.fn
 // ***************************************************
 
-                    if (fname.contains("getmulticlusters.fn")) {
+                    if (epName.equals("getmulticlusters.fn")) {
                         if (bUserAuthenticated){
 
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -3700,7 +3715,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 //***************************************************
 // saveloginmulticluster.fn
 //***************************************************
-                    if (fname.contains("saveloginmulticluster.fn")) {
+                    if (epName.equals("saveloginmulticluster.fn")) {
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
                             // SECURITY (#3718): owner is the SESSION user, never the request param
@@ -3722,7 +3737,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 //***************************************************
 // getpropertymulticluster.fn
 //***************************************************
-                    if (fname.contains("getpropertymulticluster.fn")) {
+                    if (epName.equals("getpropertymulticluster.fn")) {
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
                             String res=MultiClusterManager.getInstance().getPropertyMulticluster(us.getUsername());
@@ -3735,7 +3750,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 //***************************************************
 // savepropertymulticluster.fn
 //***************************************************
-                    if (fname.contains("savepropertymulticluster.fn")) {
+                    if (epName.equals("savepropertymulticluster.fn")) {
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
                             //Se reutiliza el param sMultiClusterName para no agregar mas parametros
@@ -3751,7 +3766,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // addmulticluster.fn
 // ***************************************************
 
-                    if (fname.contains("addmulticluster.fn")) {
+                    if (epName.equals("addmulticluster.fn")) {
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
                             String res=MultiClusterManager.getInstance().testCluster(us.getUsername(), sMultiClusterID,sMultiClusterUser ,sMultiClusterPassword, sMultiClusterName);
@@ -3771,7 +3786,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // addmulticluster.fn
 // ***************************************************
 
-                    if (fname.contains("querymulticluster.fn")) {
+                    if (epName.equals("querymulticluster.fn")) {
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
                             String res=MultiClusterManager.getInstance().queryRemote(us.getUsername(), sMultiClusterID, sFoo2,sDateStart,sFileType, sDaysBack);
@@ -3784,7 +3799,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // removemulticluster.fn
 // ***************************************************
 
-                    if (fname.contains("removemulticluster.fn")) {
+                    if (epName.equals("removemulticluster.fn")) {
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
                             MultiClusterManager.getInstance().removeCluster(us.getUsername(), sMultiClusterID);
@@ -3798,7 +3813,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // fbpublish.fn
 // ***************************************************
 
-                    if (fname.contains("fbpublish.fn")) {
+                    if (epName.equals("fbpublish.fn")) {
                         // SECURITY (#3721): legacy. Fetches any indexed file by md5 (bypassing the folder
                         // ACL) and uploads it to Facebook — an exfil channel. Not used by uiv5. Admin only.
                         // (Follow-up: remove the endpoint + the hardcoded FacebookUtil API key/secret.)
@@ -3836,7 +3851,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // getremoteeula.fn (mobile)
 // ***************************************************
 
-                    if (fname.contains("getremoteeula.fn")) {
+                    if (epName.equals("getremoteeula.fn")) {
                         if (bUserAuthenticated){
 
                             File f2 = new File (root + File.separator + "cass/remoteeula.txt");
@@ -3852,7 +3867,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // gettags.fn (mobile)
 // ***************************************************
 
-                    if (fname.contains("gettags_m.fn") || fname.contains("gettags_webapp.fn")) {
+                    if (epName.equals("gettags_m.fn") || epName.equals("gettags_webapp.fn")) {
                         if (bUserAuthenticated){
                             String result = "";
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -3883,7 +3898,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                 }else{
                                     sUser = null;
                                 }
-                                result += wf.getTagsLeftNavBar(sUser, true, fname.contains("gettags_webapp.fn"),isAdmin);
+                                result += wf.getTagsLeftNavBar(sUser, true, epName.equals("gettags_webapp.fn"),isAdmin);
 
                                 outFile.write(result.getBytes());
                                 outFile.close();
@@ -3897,7 +3912,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // gettags.fn (desktop)
 // ***************************************************
 
-                    if (fname.contains("gettags.fn")) {
+                    if (epName.equals("gettags.fn")) {
                         String result = "";
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -3934,7 +3949,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // se utiliza para el treeview de carpetas en el setup
 // wizard web
 // ***************************************************
-                    if (fname.contains("getfolders-json.fn") || fname.contains("getfolders_json.fn")) {
+                    if (epName.equals("getfolders-json.fn") || epName.equals("getfolders_json.fn")) {
                         if (bUserAuthenticated) {
                         p("   ***   -----getfolders-json.fn - sFolder: '" + sFolder+ "'");
                         p("   ***   bUserAuthenticated          : " + bUserAuthenticated);
@@ -4181,7 +4196,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                         } // end bUserAuthenticated getfolders-json
                     } // end getfolders json
-                    if(fname.contains("gettranslate_json.fn")){
+                    if(epName.equals("gettranslate_json.fn")){
                         if (bUserAuthenticated) {
                         // Safe extraction of md5 parameter
                         String[] urlParts = fname.split("=");
@@ -4256,7 +4271,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 //   complete     - audio.json has segments
 //   error        - audio.json contains an error blob
 // ***************************************************
-                    if (fname.contains("gettranscribestatus.fn")) {
+                    if (epName.equals("gettranscribestatus.fn")) {
                         if (bUserAuthenticated) {
                             String[] urlParts = fname.split("=");
                             if (urlParts.length >= 2) {
@@ -4344,7 +4359,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // Returns JSON with permissions array, current user's permission, and inheritedFrom path
 // Supports recursive parent lookup for inherited permissions with depth='*'
 // ***************************************************
-                    if (fname.contains("getfolderperm.fn")) {
+                    if (epName.equals("getfolderperm.fn")) {
                         if (bUserAuthenticated) {
                         p("   ***   -----getfolderperm.fn - sFolder: '" + sFolder + "'");
 
@@ -4532,7 +4547,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // Format: ?sFolder=path&permissions=[{"username":"user1","permission":"rw","depth":"*"},...]
 // Depth: "." = current folder only, "*" = recursive (applies to subfolders)
 // ***************************************************
-                    if (fname.contains("setfolderperm.fn")) {
+                    if (epName.equals("setfolderperm.fn")) {
                         p("   ***   -----setfolderperm.fn - sFolder: '" + sFolder + "'");
                         p("   ***   permissions: '" + sPermissions + "'");
 
@@ -4649,7 +4664,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // Requires admin role. Accepts scandir parameter with URL-encoded semicolon-separated paths.
 // Format: ?scandir=%2FVolumes%2FMac%20HD%2FUsers%2F;%2FVolumes%2FMac%20HD%2FPictures%2F
 // ***************************************************
-                    if (fname.contains("setfolder-json.fn")) {
+                    if (epName.equals("setfolder-json.fn")) {
                         p("   ***   -----setfolder-json.fn");
 
                         // Get current user info - only admins can set scan folders
@@ -4740,7 +4755,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // setfiletypes-json.fn - uiv5 Admin "File types" tab: save selection + add/remove admin-added types (admin only)
 // GET (the 8081 POST path is the legacy upload handler) + required "X-Alt-Request: 1" header as the CSRF guard:
 // a cross-site page cannot send a custom header without a CORS preflight, and the header is not allowed.
-                    if (fname.contains("setfiletypes-json.fn")) {
+                    if (epName.equals("setfiletypes-json.fn")) {
                         String ftResultMsg;
                         net.minidev.json.JSONObject ftRes = new net.minidev.json.JSONObject();
                         if (!isRequestAdmin(sAuthUUID, bUserAuthenticated)) {
@@ -4797,7 +4812,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
 // getfiletypes-json.fn - uiv5 Admin "File types" tab: catalog + selection (admin only)
 // See internal/PROJECT_TAB_ADMIN_FILETYPES.md and utils.FileTypesConfig.
-                    if (fname.contains("getfiletypes-json.fn")) {
+                    if (epName.equals("getfiletypes-json.fn")) {
                         String ftResultMsg;
                         if (!isRequestAdmin(sAuthUUID, bUserAuthenticated)) {
                             ftResultMsg = "{\"success\":false,\"error\":\"Permission denied. Admin role required.\"}";
@@ -4817,7 +4832,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.close();
                     }
 
-                    if (fname.contains("getfolders.fn")) {
+                    if (epName.equals("getfolders.fn")) {
                         if (bUserAuthenticated) {
                         p("   ***   -----getfolders.fn - sFolder: '" + sFolder+ "'");
                         p("   ***   bUserAuthenticated          : " + bUserAuthenticated);
@@ -5208,7 +5223,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // openfolder.htm
 // ***************************************************
-                    if (fname.contains("openfolder.htm") || fname.contains("openfolder.fn")) {
+                    if (epName.equals("openfolder.htm") || epName.equals("openfolder.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3728): legacy, leaks LAN IP + path; admin only
                         if (sFoo2.equals("")) {
                             sFoo2 = sFileType;
@@ -5248,7 +5263,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // sendfile.htm
 // ***************************************************
-                    if (fname.contains("sendfile.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728)
+                    if (epName.equals("sendfile.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728)
                         if (sFoo2.equals("")) {
                             sFoo2 = sFileType;
                             p("Foo blank. Replacing with filetype...: '" + sFoo2 + "'");
@@ -5280,7 +5295,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // openfile.fn
 // ***************************************************
-                    if (fname.contains("openfile.fn")) {
+                    if (epName.equals("openfile.fn")) {
                         // SECURITY (#3724): this launches `open`/`explorer` on the server host for an
                         // indexed file — on Windows that is RCE via an uploaded .exe. Not used by uiv5.
                         // Require admin + X-Alt-Request so a session alone (or a CSRF GET) cannot trigger it.
@@ -5338,7 +5353,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // openfile.htm
 // ***************************************************
-                    if (fname.contains("openfile.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728)
+                    if (epName.equals("openfile.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728)
                         if (sFoo2.equals("")) {
                             sFoo2 = sFileType;
                             p("Foo blank. Replacing with filetype...: '" + sFoo2 + "'");
@@ -5374,7 +5389,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // viewimg2.htm
 // ***************************************************
-                    if ((fname.contains("viewimg2.htm") || fname.contains("sendimg2.htm")) && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728): handed out ACL-bypass URLs
+                    if ((epName.equals("viewimg2.htm") || epName.equals("sendimg2.htm")) && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (#3130); admin only (#3728): handed out ACL-bypass URLs
                         UserSession us = uuidmap.get(sAuthUUID);
                         if(us != null && us.isRemote()){
                             sRedirectBulkerURL = "viewimg.htm?md5=" + sNamer;
@@ -5414,7 +5429,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                 sRedirectBulkerURL="msg_nodenotavailable.html";
                             }
                             p("REDIR Viewimg.htm: "+sRedirectBulkerURL);
-                            if (fname.contains("send")) {
+                            if (epName.equals("sendimg2.htm")) { // #3730: was fname.contains("send")
                                 sRedirectBulkerURL = sRedirectBulkerURL.replace("viewimg", "sendform");
                                 p("REDIR sendimg.htm: "+sRedirectBulkerURL);
 
@@ -5426,7 +5441,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // getemailandgroups.fn
 // ***************************************************
-                    if (fname.contains("getemailandgroups.fn")) {
+                    if (epName.equals("getemailandgroups.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): mailer address book, admin only
                         String res = "";
 
@@ -5444,7 +5459,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // about.htm
 // ***************************************************
-                    if (fname.contains("about.htm")) {
+                    if (epName.equals("about.htm")) {
 
                         File f = new File (root + File.separator + "cass/about_static.htm");
                         String sBuffer = loadFileStr(f);
@@ -5461,7 +5476,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // welcome.htm
 // ***************************************************
 
-                    if (fname.contains("welcome.htm")) {
+                    if (epName.equals("welcome.htm")) {
                         is = new FileInputStream(root + File.separator + "cass/welcome_header.htm");
                         try {
                             int n;
@@ -5532,7 +5547,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // auth.htm deprecated
 // ***************************************************
 
-//                    if (fname.contains("auth.htm")) {
+//                    if (epName.equals("auth.htm")) {
 //
 //
 //                       is = new FileInputStream(root + File.separator + "cass/welcome_header.htm");
@@ -5588,10 +5603,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
 
 
-                    if ((fname.contains("cass7.php")
-                            || fname.contains("echoClient5.php")
-                            || fname.contains("test4.php")
-                            || (fname.contains("echoClient5.htm") ))
+                    if ((epName.equals("cass7.php")
+                            || epName.equals("echoClient5.php")
+                            || epName.equals("test4.php")
+                            || (epName.equals("echoClient5.htm") ))
                     ) {
                         if (bPasswordValid && bUserAuthenticated) {
                             is = new FileInputStream(root + File.separator + "cass/query3.htm");
@@ -5630,7 +5645,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // getconfig.htm
 // ***************************************************
 
-                    if (fname.contains("getconfig.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("getconfig.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
 
                         String res2 = "";
 
@@ -5707,7 +5722,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.close();
                     }
 
-                    if (fname.contains("logout.fn")) {
+                    if (epName.equals("logout.fn")) {
                         p("call logout.fn");
                         String result = "";
                         if (sAuthUUID.length() > 0) {
@@ -5740,7 +5755,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.write(result.getBytes());
                     }
 
-                    if (fname.contains("getlogins.fn")) {
+                    if (epName.equals("getlogins.fn")) {
                         p("call getlogins.fn");
                         String result = "";
                         if (isUserAdmin(sAuthUUID)) {
@@ -5771,7 +5786,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.write(result.getBytes());
                     }
 
-                    if (fname.contains("integritycheck.fn")) {
+                    if (epName.equals("integritycheck.fn")) {
                         p("call integritycheck.fn  check=" + sIntegrityCheck + " action=" + sIntegrityAction + " jobid=" + sIntegrityJob);
                         String result;
                         if (!isUserAdmin(sAuthUUID)) {
@@ -5994,7 +6009,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.write(result.getBytes("UTF-8"));
                     }
 
-                    if (fname.contains("gen_public.fn")) {
+                    if (epName.equals("gen_public.fn")) {
                         p("call gen_public.fn");
                         String result = "";
                         if (isUserAdmin(sAuthUUID)) {
@@ -6025,7 +6040,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.write(result.getBytes());
                     }
 
-                    if (fname.contains("getsession.fn")) {
+                    if (epName.equals("getsession.fn")) {
                         String version =  getVersion();
 
                         RSACrypto rc = new RSACrypto();
@@ -6054,7 +6069,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.close();
                     }
 
-                    if (fname.contains("login.fn")) {
+                    if (epName.equals("login.fn")) {
 
                         // Rate limiting check
                         // SECURITY (#3127): key the limiter on the real client IP (CF-Connecting-IP
@@ -6243,7 +6258,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // eula.htm
 // ***************************************************
-                    if (fname.contains("eula.htm")) {
+                    if (epName.equals("eula.htm")) {
                         File f = new File (root + File.separator + "cass/eula_static.htm");
                         String sBuffer = loadFileStr(f);
 
@@ -6260,7 +6275,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // setup.htm
 // ***************************************************
 
-                    if (fname.contains("setup.htm")) {
+                    if (epName.equals("setup.htm")) {
 
                         String sState = GetConfig("state", "../rtserver/config/www-setup.properties");
                         boolean bServeStatic = true;
@@ -7258,7 +7273,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 // testemail.fn
 // ***************************************************
-                    if (fname.contains("testemail.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("testemail.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
 
                         MailerFuncs mf = new MailerFuncs();
 
@@ -7290,7 +7305,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                     }
 
-                    if (fname.contains("getalteranteservers.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("getalteranteservers.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         String serversJS = getAlteranteServers();
 
                         byte[] kk = serversJS.getBytes();
@@ -7304,7 +7319,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // setconfig.htm
 // ***************************************************
 
-                    if (fname.contains("setconfig.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("setconfig.htm") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
                             boolean isAdmin = false;
@@ -7329,7 +7344,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // nodestats.htm
 // ***************************************************
 
-                    if (fname.contains("nodestats.htm")) {
+                    if (epName.equals("nodestats.htm")) {
                         if (bPasswordValid && bUserAuthenticated) {
 
 
@@ -7461,7 +7476,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
 
-                    if (fname.contains("nodeinfo.fn")) {
+                    if (epName.equals("nodeinfo.fn")) {
                         if (bUserAuthenticated) {
                             p("Processing NodeInfo()");
                             String res2 = getNodeInfo();
@@ -7471,7 +7486,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("getnodes.fn")) {
+                    if (epName.equals("getnodes.fn")) {
                         if (bUserAuthenticated) {
                         String res2 = getnodesfn();
                         byte[] kk = res2.getBytes();
@@ -7479,7 +7494,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         } // end bUserAuthenticated getnodes
                     }
 
-                    if (fname.contains("getextensions.fn")) {
+                    if (epName.equals("getextensions.fn")) {
                         if (bUserAuthenticated) {
                         String res2 = getExtensions();
                         byte[] kk = res2.getBytes();
@@ -7487,7 +7502,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         } // end bUserAuthenticated getextensions
                     }
 
-                    if (fname.contains("getfileextensions.fn")) {
+                    if (epName.equals("getfileextensions.fn")) {
                         if (bUserAuthenticated) {
                         FileInputStream fileExtensions = new FileInputStream(appendage + "../scrubber/config/FileExtensions_All.txt");
                         Scanner objScanner = new Scanner(fileExtensions);
@@ -7514,7 +7529,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 
                     // Batch stats
-                    if (fname.contains("cass7.php")) {
+                    if (epName.equals("cass7.php")) {
                         if (bPasswordValid && bUserAuthenticated) {
 
                             String res = "";
@@ -7562,7 +7577,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //query.fn (mobile device)
-                    if (fname.contains("query.fn")) {
+                    if (epName.equals("query.fn")) {
                         UserSession us = uuidmap.get(sAuthUUID);
 
                         if (bUserAuthenticated && (us == null || !us.isRemote())){
@@ -7646,7 +7661,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //sidebar.fn (mobile device)
-                    if (fname.contains("sidebar.fn")) {
+                    if (epName.equals("sidebar.fn")) {
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
                             if (us != null && us.isRemote()) {
@@ -7693,7 +7708,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                         }
                     }
-                    if (fname.contains("checkuseruuid.fn")) {
+                    if (epName.equals("checkuseruuid.fn")) {
                         if (bUserAuthenticated) {
                         // SECURITY (#3722): answer only for the token that authenticated this request. A cookie
                         // session plus ?uuid=<other> used to reveal whose token <other> is. The Netty client check
@@ -7708,7 +7723,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     // getfileinfo.fn - Returns JSON with file metadata for a given MD5
-                    if (fname.contains("getfileinfo.fn")) {
+                    if (epName.equals("getfileinfo.fn")) {
                         p("-----------------getfileinfo.fn");
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -7744,12 +7759,12 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("getfile.fn") || fname.contains("getfilepart.fn")) {
+                    if (epName.equals("getfile.fn") || epName.equals("getfilepart.fn")) {
                         p("-----------------getfile.fn");
                         long chunk_size = filechunk_size;
                         long chunk_offset = filechunk_offset;
                         boolean file_partial = false;
-                        if ((fname.contains("getfilepart.fn")) || (fname.contains("getfile.fn") && chunk_size > 0)) {
+                        if ((epName.equals("getfilepart.fn")) || (epName.equals("getfile.fn") && chunk_size > 0)) {
                             file_partial = true;
                         }
 
@@ -8104,7 +8119,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                     }
 
-                    if (fname.contains("suggest.fn")) {
+                    if (epName.equals("suggest.fn")) {
                         if (bUserAuthenticated){
                             String res = "";
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -8161,7 +8176,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //getts.fn
-                    if ((fname.contains("getts.fn"))) {
+                    if ((epName.equals("getts.fn"))) {
 
                         p("------------getts.fn");
                         p("   sAuthUUID: " + sAuthUUID);
@@ -8263,7 +8278,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //getvideo.fn
-                    if ((fname.contains("getvideo.m3u8"))) {
+                    if ((epName.equals("getvideo.m3u8"))) {
 
                         p("------------getvideo.m3u8");
                         p("   sAuthUUID: " + sAuthUUID);
@@ -8369,7 +8384,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //echoclient5 (main page)
-                    if ((fname.contains("echoClient5.php") || fname.contains("echoClient5.htm") || fname.contains("echoClient4.php")) && bPasswordValid && bUserAuthenticated) {
+                    if ((epName.equals("echoClient5.php") || epName.equals("echoClient5.htm") || epName.equals("echoClient4.php")) && bPasswordValid && bUserAuthenticated) {
                         //p("sfoo_encoded = '" + sFoo2 + "'");
                         sFoo2 = URLDecoder.decode(sFoo2, "UTF-8");
                         //p("sfoo_decoded = '" + sFoo2 + "'");
@@ -8640,7 +8655,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //echo client 6
-                    if (fname.contains("echoClient6.php") && bPasswordValid && bUserAuthenticated) {
+                    if (epName.equals("echoClient6.php") && bPasswordValid && bUserAuthenticated) {
 
                         is = new FileInputStream(root + File.separator + "cass/carousel.htm");
                         try {
@@ -8675,7 +8690,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //echo client 7
-                    if (fname.contains("echoClient7.php") && bPasswordValid && bUserAuthenticated) {
+                    if (epName.equals("echoClient7.php") && bPasswordValid && bUserAuthenticated) {
 
                         is = new FileInputStream(root + File.separator + "cass/polaroid.htm");
                         try {
@@ -8698,7 +8713,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //test4
-                    if (fname.contains("test4.php") && bPasswordValid && bUserAuthenticated) {
+                    if (epName.equals("test4.php") && bPasswordValid && bUserAuthenticated) {
                         p("[Processing test4.php]");
                         String res = "";
                         String res2 = "";
@@ -8741,12 +8756,12 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //Update number of copies
-//                   if (fname.contains("updatenumcopies.fn")) {
+//                   if (epName.equals("updatenumcopies.fn")) {
 //                       LocalFuncs.update_occurences_copies(sBatchID);
 //                   }
 
                     //set node
-                    if (fname.contains("setnode.php") && !isValidInternalSecret(sISecret)) {
+                    if (epName.equals("setnode.php") && !isValidInternalSecret(sISecret)) {
                         // SECURITY (#3068): setnode.php writes NodeInfo (node IP/port) and can
                         // overwrite LocalIP. It was unauthenticated, so any internet client behind
                         // the tunnel could poison the node resolver. The legitimate caller is the
@@ -8757,7 +8772,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.write("forbidden".getBytes());
                         outFile.close();
                     } else
-                    if (fname.contains("setnode.php")) {
+                    if (epName.equals("setnode.php")) {
                         p("---[Processing setnode.php]");
                         p("sUUID = " + sUUID);
                         p("sIPAddress = " + sIPAddress);
@@ -8809,7 +8824,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //systeminfo.fn
-                    if (fname.contains("systeminfo.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("systeminfo.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         p("---[Processing ssysteminfo]");
                         String res = "";
 
@@ -8864,7 +8879,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //systeminfoscan.fn
-                    if (fname.contains("systeminfoscan.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("systeminfoscan.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         String res = "";
 
                         int idxfiles = GetNumberofFilesInDir(appendage + "../rtserver", ".idx");
@@ -8881,7 +8896,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //nodeinfo
-                    if (fname.contains("nodeinfo.php") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("nodeinfo.php") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         p("---[Processing nodeinfo.php]");
                         p("sFoo = " + sFoo2);
                         String res = "";
@@ -8893,7 +8908,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
 
                     //backupinfo
-                    if (fname.contains("backupinfo.php") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("backupinfo.php") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         p("---[Processing backupinfo.php]");
                         String res = "";
                         res = wf.echobackup(sFoo2, dbmode) + "\n";
@@ -8922,7 +8937,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //redir
-                    if (fname.contains("redir.php")) {
+                    if (epName.equals("redir.php")) {
                         p("---[Processing redir.php]");
                         p("sFoo = " + sFoo2);
                         // SECURITY (#3129): redir.php makes the server run its desktop opener
@@ -8946,7 +8961,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //send file
-                    if (fname.contains("sendfile.php") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("sendfile.php") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate (Group B)
                         p("---[Processing sendmail.php]");
 
                         String sPathDec4 = wf.get_file_path(sMailFile);
@@ -9070,7 +9085,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     //bulker (batch checkbox)
-                    if (fname.contains("bulker.php") && bUserAuthenticated) {   // SECURITY: auth gate (Group B)
+                    if (epName.equals("bulker.php") && bUserAuthenticated) {   // SECURITY: auth gate (Group B)
 
 
 
@@ -9109,7 +9124,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // shares.htm
 // ***************************************************
 
-                    if (fname.contains("shares.htm")) {
+                    if (epName.equals("shares.htm")) {
                         if (bUserAuthenticated) {
                             if (isUserAdmin(sAuthUUID)) {
                                 sharepage(sAuthUUID, wf, outFile, debug);
@@ -9128,7 +9143,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         outFile.close();
                     }
 
-                    if (fname.contains("refreshsharetable.fn")) {
+                    if (epName.equals("refreshsharetable.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): shares list = ACL state, admin only
                         String res = getSharesTableContent(false);
                         byte[] kk = res.getBytes();
@@ -9136,7 +9151,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("removeshare.fn")) {
+                    if (epName.equals("removeshare.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): mutates share ACL, admin only
                         String key;
                         ShareTypes shareTy;
@@ -9164,10 +9179,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         } // end bUserAuthenticated removeshare
                     }
 
-                    if (fname.contains("doshare.fn") || fname.contains("doshare_webapp.fn")) {
+                    if (epName.equals("doshare.fn") || epName.equals("doshare_webapp.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): grants cluster/tag access, admin only
                         boolean bWebApp=false;
-                        if(fname.contains("doshare_webapp.fn")){
+                        if(epName.equals("doshare_webapp.fn")){
                             bWebApp=true;
                         }
 
@@ -9259,7 +9274,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         } // end shareTy != null
                         } // end bUserAuthenticated doshare
                     }
-                    if (fname.contains("getinvitationmodal.fn")) {
+                    if (epName.equals("getinvitationmodal.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): leaks share token, admin only
                         ShareController shareCollection = ShareController.getInstance();
                         ShareToken share = shareCollection.getStoredShareToken(shareKey);
@@ -9270,7 +9285,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         } // end bUserAuthenticated getinvitationmodal
                     }
 
-                    if (fname.contains("getsharesettingstag.fn")) {
+                    if (epName.equals("getsharesettingstag.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): leaks share users' emails, admin only
                         ShareTypes shareTy;
                         try { shareTy = ShareTypes.valueOf(shareType); } catch (IllegalArgumentException e) {
@@ -9327,7 +9342,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         } // end bUserAuthenticated getsharesettingstag
                     }
 
-                    if (fname.contains("getsharesettingsmodal.fn")) {
+                    if (epName.equals("getsharesettingsmodal.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): enumerates all users, admin only
                         ShareTypes shareTy;
                         try { shareTy = ShareTypes.valueOf(shareType); } catch (IllegalArgumentException e) {
@@ -9427,7 +9442,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         } // end shareTy != null getsharesettingsmodal
                         } // end bUserAuthenticated getsharesettingsmodal
                     }
-                    if (fname.contains("adduser.fn")) {
+                    if (epName.equals("adduser.fn")) {
                         String outputString;
                         if (bUserAuthenticated) {
                             // Admin-only: creating users is an admin operation
@@ -9471,7 +9486,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                     }
 
-                    if (fname.contains("deluser.fn")) {
+                    if (epName.equals("deluser.fn")) {
                         String outputString;
                         if (bUserAuthenticated) {
                             // Admin-only: deleting users is an admin operation
@@ -9535,7 +9550,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // existing sessions for the target user are killed so the credential
                     // change actually forces re-login.
                     // Request: ?boxuser=<name>&boxpass=<newPassword>
-                    if (fname.contains("setuserpassword.fn")) {
+                    if (epName.equals("setuserpassword.fn")) {
                         String outputString;
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -9586,7 +9601,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // Email is contact info, not a credential — does NOT invalidate
                     // sessions (per Q6).
                     // Request: ?boxuser=<name>&useremail=<newEmail>
-                    if (fname.contains("setuseremail.fn")) {
+                    if (epName.equals("setuseremail.fn")) {
                         String outputString;
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -9627,7 +9642,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // as admin). Per Q5, also invalidates the admin's other sessions
                     // so the credential change forces re-login on stale sessions.
                     // Request: ?boxpass=<newPassword>  (no boxuser — derived from session)
-                    if (fname.contains("setadminpassword.fn")) {
+                    if (epName.equals("setadminpassword.fn")) {
                         String outputString;
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
@@ -9674,11 +9689,11 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
 
-                    if (fname.contains("invitation.fn") || fname.contains("invitation_webapp.fn")) {
+                    if (epName.equals("invitation.fn") || epName.equals("invitation_webapp.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): sends mail + leaks share token/emails, admin only
 
                         boolean bWebApp = false;
-                        if (fname.contains("invitation_webapp.fn")) {
+                        if (epName.equals("invitation_webapp.fn")) {
                             bWebApp = true;
                         }
                         String key;
@@ -9743,7 +9758,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                         + "Android: https://play.google.com/store/apps/details?id=com.alterante.app1a<br><br><br>"
                                         + "</div>";
 
-                                if (fname.contains("invitation_webapp.fn")) {
+                                if (epName.equals("invitation_webapp.fn")) {
                                     String results = "";
                                     results += "{\n";
                                     results += "\"invitation\": \n";
@@ -9801,7 +9816,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
 
                     //bulker (batch checkbox)
-                    if (fname.contains("applytags.fn")) {
+                    if (epName.equals("applytags.fn")) {
 
                         p("   ***---------------applytags-------------");
                         p("   ***bUserAuthenticated: " + bUserAuthenticated);
@@ -9838,7 +9853,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                         }
                     }
-                    if (fname.contains("getusersandemail.fn")) {
+                    if (epName.equals("getusersandemail.fn")) {
 
                         if (bUserAuthenticated){
                             // Admin-only: returns all user emails
@@ -9887,7 +9902,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("getbackupconfig.fn")) {
+                    if (epName.equals("getbackupconfig.fn")) {
                         if (bUserAuthenticated) {
                             String sFileBackup = appendage + "../scrubber/config/backupconfig.c";
                             File f = new File(sFileBackup);
@@ -9909,7 +9924,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("chat_pull.fn")) {
+                    if (epName.equals("chat_pull.fn")) {
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
                             if (us != null && (us.isRemote() || isValidMultiClusterID(sMultiClusterID))) {
@@ -9978,7 +9993,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("chat_clear.fn")) {
+                    if (epName.equals("chat_clear.fn")) {
                         if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3722): wipes the GLOBAL chat; admin only (uiv5 documents it as admin-only)
                             UserSession us = uuidmap.get(sAuthUUID);
                             if (us != null && us.isRemote()) {
@@ -10005,7 +10020,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                     }
 
-                    if (fname.contains("chat_push.fn")) {
+                    if (epName.equals("chat_push.fn")) {
                         if (bUserAuthenticated) {
                             UserSession us = uuidmap.get(sAuthUUID);
                             if (us != null && (us.isRemote() || isValidMultiClusterID(sMultiClusterID))) {
@@ -10136,8 +10151,8 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 if (!bRedirect) {
                     boolean OK =false;
                     boolean failMobile = false;
-                    if(bMobile && !bUserAuthenticated && !fname.contains("login.fn") && !fname.contains("getcluster.fn")
-                            && !fname.contains("getsession.fn")){
+                    if(bMobile && !bUserAuthenticated && !epName.equals("login.fn") && !epName.equals("getcluster.fn")
+                            && !epName.equals("getsession.fn")){
                         failMobile = true;
                     }
 
@@ -10204,7 +10219,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 p("fname POST: '" +  fname + "'");
                 // SECURITY (#3725): never derive the output path from the request target. Always write
                 // to a fixed temp file; remember separately whether this was an rpc.php autocomplete POST.
-                boolean isRpcPost = fname.contains("rpc.php");
+                boolean isRpcPost = epName.equals("rpc.php");
                 fname = "temp_post.txt";
                 String sPathDec = root + File.separator + fname;
                 //p("sPathDec: " +  sPathDec);
