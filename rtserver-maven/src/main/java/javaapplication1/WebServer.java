@@ -9467,8 +9467,8 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         for (User user : users) {
                             outputString += "<div class=\"checkbox\" style=\"padding-left: 2em;\">\n" +
                                     "<label>\n" +
-                                    "<input class=\"groupuser\" type=\"checkbox\" value=\"" + user.getUsername() + "\" " + (selUsers != null && selUsers.contains(user)?"checked":"") +">\n" +
-                                    user.getUsername() +
+                                    "<input class=\"groupuser\" type=\"checkbox\" value=\"" + escapeHtml(user.getUsername()) + "\" " + (selUsers != null && selUsers.contains(user)?"checked":"") +">\n" +   // #3737
+                                    escapeHtml(user.getUsername()) +
                                     "</label>\n" +
                                     "</div>";
                         }
@@ -9961,8 +9961,8 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                     hasPerm = true;
                                 }
 
-                                results += "\"username\": \"" + user.getUsername() + "\",\n";
-                                results += "\"email\": \"" + user.getEmail() + "\",\n";
+                                results += "\"username\": \"" + jsonEsc(user.getUsername()) + "\",\n";   // #3737
+                                results += "\"email\": \"" + jsonEsc(user.getEmail()) + "\",\n";
                                 results += "\"hasPerm\": \"" + hasPerm + "\"\n";
                                 results += "}\n";
 

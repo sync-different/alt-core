@@ -8435,15 +8435,50 @@ public class LocalFuncs {
         return tags;
     }
     
+    // SECURITY (#3737): escape helpers for hand-built output. Tag names are user-controlled (any session
+    // can applytags), and they were written raw, so a '"' made the tags JSON invalid for everyone.
+    private static String jsonEsc(String s) {
+        if (s == null) return "";
+        StringBuilder b = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\': b.append("\\\\"); break;
+                case '"':  b.append("\\\""); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                default:
+                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c)); else b.append(c);
+            }
+        }
+        return b.toString();
+    }
+    private static String htmlEsc(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
+    }
+    // For a JS string literal inside an HTML attribute: unicode-escape anything but letters/digits/_ - . space.
+    private static String jsAttrEsc(String s) {
+        if (s == null) return "";
+        StringBuilder b = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == ' ') b.append(c);
+            else b.append(String.format("\\u%04x", (int) c));
+        }
+        return b.toString();
+    }
+
     public String getTagsLeftNavBar(String _currentUser, boolean _ismobile, boolean _iswebapp, boolean isAdmin){
-        
+
         SortableValueMap<String,Integer> tags = getTags(_currentUser);
         
         String results = "";
         if (_ismobile) {
             results += "{\n";
             if (_iswebapp) {
-                results += "\"username\": \"" + _currentUser + "\",\n";
+                results += "\"username\": \"" + jsonEsc(_currentUser) + "\",\n";   // #3737
                 results += "\"isAdmin\": \"" + isAdmin + "\",\n";
             }
             results += "\"fighters\": [\n";
@@ -8459,11 +8494,12 @@ public class LocalFuncs {
                 } else {
                     results += ",{\n";                    
                 }
-                results += "\"tagname\": \"" + entry.getKey() + "\",\n";
+                results += "\"tagname\": \"" + jsonEsc(String.valueOf(entry.getKey())) + "\",\n";   // #3737
                 results += "\"tagcnt\": \"" + entry.getValue()+ "\"\n";                
                 results += "}\n";
             } else {
-                results += "<INPUT TYPE=button value=\"" + entry.getKey() +" ("+ entry.getValue()+")"+ "\"  onclick=\"clearFilters(); search_query(&#39;"+entry.getKey()+"&#39;);\"/>";                
+                // #3737: HTML-escape the attribute; JS-escape the value inside the onclick string literal.
+                results += "<INPUT TYPE=button value=\"" + htmlEsc(String.valueOf(entry.getKey())) +" ("+ entry.getValue()+")"+ "\"  onclick=\"clearFilters(); search_query(&#39;"+jsAttrEsc(String.valueOf(entry.getKey()))+"&#39;);\"/>";
             }
         
         }
