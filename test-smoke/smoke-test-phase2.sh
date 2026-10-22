@@ -41,13 +41,23 @@ else
     fail "2.3 gettranslate_json.fn (valid)" "unexpected: $RESP"
 fi
 
-# P2-002: serverupdateproperty.fn — admin only
-test_start "2.4 serverupdateproperty.fn — admin allowed"
-RESP=$(curl_auth "$SERVER/cass/serverupdateproperty.fn?property=smoketest&pvalue=1")
+# P2-002: serverupdateproperty.fn — admin + X-Alt-Request CSRF guard (#3719).
+# The write now requires the X-Alt-Request header; without it an admin gets "-1".
+test_start "2.4 serverupdateproperty.fn — admin allowed (with X-Alt-Request)"
+RESP=$(curl_auth -H "X-Alt-Request: 1" "$SERVER/cass/serverupdateproperty.fn?property=smoketest&pvalue=1")
 if [ "$RESP" = "0" ]; then
-    pass "2.4 serverupdateproperty.fn — admin allowed"
+    pass "2.4 serverupdateproperty.fn — admin allowed (with X-Alt-Request)"
 else
     fail "2.4 serverupdateproperty.fn" "unexpected: $RESP"
+fi
+
+# P2-002b: serverupdateproperty.fn — admin WITHOUT X-Alt-Request is refused (#3719 CSRF guard)
+test_start "2.4b serverupdateproperty.fn — no X-Alt-Request refused"
+RESP=$(curl_auth "$SERVER/cass/serverupdateproperty.fn?property=smoketest&pvalue=1")
+if [ "$RESP" = "-1" ]; then
+    pass "2.4b serverupdateproperty.fn — no X-Alt-Request refused"
+else
+    fail "2.4b serverupdateproperty.fn (no header)" "expected -1, got: $RESP"
 fi
 
 # P2-004: Sharing endpoints — noauth blocked

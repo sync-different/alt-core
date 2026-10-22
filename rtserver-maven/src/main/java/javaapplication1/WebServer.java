@@ -216,6 +216,36 @@ public class WebServer extends AbstractService {
                     .replace("'", "&#39;");
     }
 
+    // SECURITY (#3717): escape a string for use inside a single-quoted JavaScript string literal that
+    // itself sits in an HTML attribute (e.g. onclick="getmodal('<here>', ...)"). Unicode-escapes every
+    // char that could break out of the JS string OR the HTML attribute, so the value stays inert even
+    // after the browser HTML-decodes the attribute. Letters/digits pass through unchanged.
+    static String escapeJs(String input) {
+        if (input == null) return "";
+        StringBuilder b = new StringBuilder(input.length() + 16);
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-' || c == '.' || c == ':' || c == '/' || c == ' ') {
+                b.append(c);
+            } else {
+                b.append(String.format("\\u%04x", (int) c));
+            }
+        }
+        return b.toString();
+    }
+
+    // SECURITY (#3727, relates #3265): legacy static pages that must NEVER be served via the generic
+    // file-serving fallthrough. The handler dispatch is case-sensitive but the filesystem is not, so a
+    // case variant (e.g. /cass/GetConfig.htm) would otherwise dodge the (gated) handler and serve the
+    // raw page, leaking config + the shipped password literal and exposing the discontinued uiv3 UI.
+    // Matched by lowercased basename. None of these is reached legitimately through static serving.
+    static final java.util.Set<String> LEGACY_STATIC_DENY = new java.util.HashSet<>(java.util.Arrays.asList(
+        "getconfig.htm", "setconfig.htm", "auth.htm", "echoclient5.htm", "welcome.htm", "welcome_header.htm",
+        "nodestats.htm", "shares.htm", "setup.htm", "navbar2_bs.htm", "navbar2_bs_static.htm", "sidebar2_bs.htm",
+        "cass7.php", "echoclient4.php", "echoclient5.php", "echoclient6.php", "echoclient7.php", "test4.php",
+        "viewimg2.htm", "sendimg2.htm", "sendfile.htm", "openfile.htm", "openfolder.htm"));
+
     boolean remote = true;
 
     static UserMessageCollection chats = UserMessageCollection.getInstance();
@@ -414,6 +444,26 @@ public class WebServer extends AbstractService {
      *     the display logic's "none", which conflates "excluded" with "no ACL").
      * Fail CLOSED on error only when an ACL was found but could not be parsed.
      */
+    // SECURITY (#3721): true when the session user is DENIED the folder that holds this md5's file.
+    // Shared by the md5-keyed endpoints (gettranslate_json.fn, gettranscribestatus.fn) so they enforce
+    // the same folder ACL as getfile.fn (#3111). Open by default: unknown path or admin => not denied.
+    // Extracted to keep handleClient() under the JVM 64KB method limit.
+    boolean md5FolderDenied(String md5, String sAuthUUID, boolean bUserAuthenticated) {
+        try {
+            if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) return false;
+            String p = null;
+            try { p = wf.getlocalfilepath_existing(md5); } catch (Exception ex) {}
+            if (p == null || p.isEmpty()) { try { p = wf.getlocalfilepath(md5); } catch (Exception ex) {} }
+            if (p == null || p.isEmpty()) return false;
+            String folder = new File(p).getParent();
+            UserSession us = uuidmap.get(sAuthUUID);
+            String user = (us != null) ? us.getUsername() : null;
+            return folder != null && !userCanReadFolder(folder, user, false);
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     boolean userCanReadFolder(String decodedFolder, String user, boolean isAdmin) {
         if (isAdmin) return true;
         try {
@@ -3142,6 +3192,19 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 }
                 //p("sPathDec3: '" + sPathDec2 + "'");
 
+                // SECURITY (#3727): refuse to serve legacy static pages through the generic fallthrough,
+                // case-insensitively. Handler dispatch is case-sensitive but the FS is not, so a variant
+                // like /cass/GetConfig.htm would dodge the gated handler and be served raw (config +
+                // shipped password leak). Clear the path so nothing is found/served (same pattern as the
+                // Base64 traversal block above).
+                {
+                    String legacyBase = new File(sPathDec2).getName();
+                    if (legacyBase != null && LEGACY_STATIC_DENY.contains(legacyBase.toLowerCase())) {
+                        pw("[sec #3727] refused legacy static page via fallthrough: " + fname);
+                        sPathDec2 = "";
+                    }
+                }
+
                 targ = new File(sPathDec2);
                 if (targ.exists()) {
                     //p("FILE EXISTS");
@@ -3207,11 +3270,19 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // as unauthenticated (so it cannot browse/search/enumerate as the target user).
                     if (bUserAuthenticated && sAuthUUID != null) {
                         UserSession usPub = uuidmap.get(sAuthUUID);
+                        // SECURITY (#3715, hardens #3142): match the scope against the request PATH only,
+                        // not the raw target. `fname` still carries the query string here, so the old
+                        // `fname.contains("getfile.fn")` let a public-link token escape its scope on ANY
+                        // endpoint simply by appending `?x=getfile.fn` (e.g. /cass/query.fn?x=getvideo.m3u8).
+                        // Compare the path basename with endsWith so the query string can't widen the scope.
+                        String pubPath = fname;
+                        int pubQ = pubPath.indexOf('?');
+                        if (pubQ >= 0) pubPath = pubPath.substring(0, pubQ);
                         if (usPub != null && usPub.isPublicLink()
-                                && !(fname.contains("getfile.fn") || fname.contains("getfilepart.fn")
-                                     || fname.contains("getts.fn") || fname.contains("getvideo.m3u8")
-                                     || fname.contains("getfileinfo.fn"))) {
-                            pw("[publiclink] token used off file-serving scope on " + fname + " — denied (#3142)");
+                                && !(pubPath.endsWith("getfile.fn") || pubPath.endsWith("getfilepart.fn")
+                                     || pubPath.endsWith("getts.fn") || pubPath.endsWith("getvideo.m3u8")
+                                     || pubPath.endsWith("getfileinfo.fn"))) {
+                            pw("[publiclink] token used off file-serving scope on " + fname + " — denied (#3142/#3715)");
                             bUserAuthenticated = false;
                         }
                     }
@@ -3560,9 +3631,15 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                     if (fname.contains("serverproperty.fn")) {
                         if (bUserAuthenticated){
-
-                            String result = GetConfig(sProperty, appendage + "config/www-server.properties");
-
+                            // SECURITY (#3719): allowlist readable keys. The old code returned ANY key,
+                            // so a non-admin could read `password`, `root`, etc. uiv5 only reads allowremote.
+                            String result;
+                            if ("allowremote".equals(sProperty)) {
+                                result = GetConfig(sProperty, appendage + "config/www-server.properties");
+                            } else {
+                                result = "";
+                                pw("serverproperty.fn: refused non-allowlisted key '" + sProperty + "'");
+                            }
                             outFile.write(result.getBytes());
                             outFile.close();
                         }
@@ -3574,22 +3651,16 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 
                     if (fname.contains("serverupdateproperty.fn")) {
-                        if (bUserAuthenticated){
-                            // Admin-only: writing server config is an admin operation
-                            UserSession us = uuidmap.get(sAuthUUID);
-                            boolean isAdmin = false;
-                            if (us != null) {
-                                User user = UserCollection.getInstance().getUsersByName(us.getUsername());
-                                if (user != null && user.getRole().equals("admin")) {
-                                    isAdmin = true;
-                                }
-                            }
-                            if (isAdmin) {
-                                Integer result = UpdateConfig(sProperty,sPropertyValue, appendage + "config/www-server.properties");
-                                outFile.write(result.toString().getBytes());
-                            } else {
-                                outFile.write("-1".getBytes());
-                            }
+                        // SECURITY (#3719): admin + X-Alt-Request CSRF guard. Writing www-server.properties
+                        // on a plain GET let any link an admin opened (SameSite=Lax) set root/allowremote/
+                        // port/etc. uiv5 does not call this endpoint, so requiring the header is free.
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated) && bAltRequestHeader) {
+                            Integer result = UpdateConfig(sProperty,sPropertyValue, appendage + "config/www-server.properties");
+                            outFile.write(result.toString().getBytes());
+                            outFile.close();
+                        } else if (bUserAuthenticated) {
+                            pw("serverupdateproperty.fn: refused (need admin + X-Alt-Request)");
+                            outFile.write("-1".getBytes());
                             outFile.close();
                         }
 
@@ -3617,12 +3688,20 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     if (fname.contains("saveloginmulticluster.fn")) {
                         if (bUserAuthenticated){
                             UserSession us = uuidmap.get(sAuthUUID);
-                            MultiClusterManager.getInstance().addCluster(sMultiClusterUser, sAuxCluster,sAuxBoxUser ,sAuxBoxPassword, sMultiClusterName);
+                            // SECURITY (#3718): owner is the SESSION user, never the request param
+                            // `multiclusteruser=`. The old code let a caller claim another user's slot and,
+                            // combined with the static sAux* login creds, steal the last cluster-login's
+                            // credentials (then read them back via getmulticlusters.fn).
+                            String mcOwner = (us != null) ? us.getUsername() : null;
+                            if (mcOwner == null) { outFile.write("{\"result\":false}".getBytes()); outFile.close(); }
+                            else {
+                            MultiClusterManager.getInstance().addCluster(mcOwner, sAuxCluster,sAuxBoxUser ,sAuxBoxPassword, sMultiClusterName);
                             sAuxCluster="";
                             sAuxBoxUser="";
                             sAuxBoxPassword="";
                             outFile.write("{\"reslut\":true}".getBytes());
                             outFile.close();
+                            } // end else mcOwner != null
                         }
                     }
 //***************************************************
@@ -3705,7 +3784,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // ***************************************************
 
                     if (fname.contains("fbpublish.fn")) {
-                        if (bUserAuthenticated){
+                        // SECURITY (#3721): legacy. Fetches any indexed file by md5 (bypassing the folder
+                        // ACL) and uploads it to Facebook — an exfil channel. Not used by uiv5. Admin only.
+                        // (Follow-up: remove the endpoint + the hardcoded FacebookUtil API key/secret.)
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)){
 
                             UserSession us = uuidmap.get(sAuthUUID);
 
@@ -4114,6 +4196,12 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }else{
                             outputfolderPath = projectsFolderPath + "rtserver/streaming/" + sMD5;
                         }
+                        // SECURITY (#3721): enforce folder ACL on the md5 (parity with getfile.fn #3111).
+                        // On denial, poison the path so the file is "not found" -> status not_available.
+                        if (md5FolderDenied(sMD5, sAuthUUID, bUserAuthenticated)) {
+                            pw("[acl] gettranslate_json.fn denied md5=" + sMD5);
+                            outputfolderPath = outputfolderPath + "/__acl_denied__";
+                        }
                         File audioJsonFile = new File(outputfolderPath + "/audio.json");
                         if(audioJsonFile.exists()) {
                             String result = loadFileStr(audioJsonFile);
@@ -4168,6 +4256,13 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                 String outputfolderPath = isWin
                                     ? (projectsFolderPath + "\\rtserver\\streaming\\" + sMD5)
                                     : (projectsFolderPath + "rtserver/streaming/" + sMD5);
+
+                                // SECURITY (#3721): folder-ACL on the md5 (parity with getfile.fn #3111).
+                                // On denial, poison the path so the dir is "missing" -> status not_started.
+                                if (md5FolderDenied(sMD5, sAuthUUID, bUserAuthenticated)) {
+                                    pw("[acl] gettranscribestatus.fn denied md5=" + sMD5);
+                                    outputfolderPath = outputfolderPath + "/__acl_denied__";
+                                }
 
                                 File streamDir = new File(outputfolderPath);
                                 File audioAacFile = new File(outputfolderPath + "/audio.aac");
@@ -5171,7 +5266,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // openfile.fn
 // ***************************************************
                     if (fname.contains("openfile.fn")) {
-                        if (bUserAuthenticated){
+                        // SECURITY (#3724): this launches `open`/`explorer` on the server host for an
+                        // indexed file — on Windows that is RCE via an uploaded .exe. Not used by uiv5.
+                        // Require admin + X-Alt-Request so a session alone (or a CSRF GET) cannot trigger it.
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated) && bAltRequestHeader){
                             if (sFoo2.equals("")) {
                                 sFoo2 = sFileType;
                                 p("Foo blank. Replacing with filetype...: '" + sFoo2 + "'");
@@ -5314,7 +5412,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // getemailandgroups.fn
 // ***************************************************
                     if (fname.contains("getemailandgroups.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): mailer address book, admin only
                         String res = "";
 
                         String sendMailProp = GetConfig("sendmail", "config/www-mailer.properties");  //props.getProperty("sendmail");
@@ -6203,7 +6301,15 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                             }
 
                             //Thread.sleep(10000);
-                            if(cSetupPage != null && !cSetupPage.isEmpty()) {
+                            // SECURITY (#3726): storing a setup page rewrites admin creds / users / config.
+                            // On an already-configured install this is an admin action and CSRF-sensitive
+                            // (plain GET + SameSite=Lax), so require X-Alt-Request. The one-time NEW first-run
+                            // wizard runs locally with no admin session yet and is exempt.
+                            boolean setupStoreAllowed = sState.equals("NEW") || bAltRequestHeader;
+                            if (cSetupPage != null && !cSetupPage.isEmpty() && !setupStoreAllowed) {
+                                pw("setup.htm: store refused for cpage=" + cSetupPage + " (need X-Alt-Request on a configured install)");
+                            }
+                            if(cSetupPage != null && !cSetupPage.isEmpty() && setupStoreAllowed) {
 
                                 Integer currentSetupPage = Integer.parseInt(cSetupPage);
                                 if (bIsPrevious) {
@@ -9005,7 +9111,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     if (fname.contains("refreshsharetable.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): shares list = ACL state, admin only
                         String res = getSharesTableContent(false);
                         byte[] kk = res.getBytes();
                         outFile.write(kk);
@@ -9013,7 +9119,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     if (fname.contains("removeshare.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): mutates share ACL, admin only
                         String key;
                         ShareTypes shareTy;
                         try { shareTy = ShareTypes.valueOf(shareType); } catch (IllegalArgumentException e) {
@@ -9041,7 +9147,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     if (fname.contains("doshare.fn") || fname.contains("doshare_webapp.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): grants cluster/tag access, admin only
                         boolean bWebApp=false;
                         if(fname.contains("doshare_webapp.fn")){
                             bWebApp=true;
@@ -9136,7 +9242,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         } // end bUserAuthenticated doshare
                     }
                     if (fname.contains("getinvitationmodal.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): leaks share token, admin only
                         ShareController shareCollection = ShareController.getInstance();
                         ShareToken share = shareCollection.getStoredShareToken(shareKey);
                         String outputString = createInvitationModal(share);
@@ -9147,7 +9253,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     if (fname.contains("getsharesettingstag.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): leaks share users' emails, admin only
                         ShareTypes shareTy;
                         try { shareTy = ShareTypes.valueOf(shareType); } catch (IllegalArgumentException e) {
                             outFile.write("{\"users\":[]}".getBytes()); outFile.close(); shareTy = null;
@@ -9204,7 +9310,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     }
 
                     if (fname.contains("getsharesettingsmodal.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): enumerates all users, admin only
                         ShareTypes shareTy;
                         try { shareTy = ShareTypes.valueOf(shareType); } catch (IllegalArgumentException e) {
                             outFile.write("error".getBytes()); outFile.close(); shareTy = null;
@@ -9551,7 +9657,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
 
                     if (fname.contains("invitation.fn") || fname.contains("invitation_webapp.fn")) {
-                        if (bUserAuthenticated) {
+                        if (isRequestAdmin(sAuthUUID, bUserAuthenticated)) { // SECURITY (#3716): sends mail + leaks share token/emails, admin only
 
                         boolean bWebApp = false;
                         if (fname.contains("invitation_webapp.fn")) {
@@ -10055,7 +10161,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 // AUTH GATE (AUDIT Issue #3): reject POST uploads without valid session.
                 // rpc.php is an internal endpoint used by the legacy Flash client and has
                 // its own auth flow; leave it alone. Everything else requires a valid cookie.
-                if (!bUserAuthenticated && !fname.contains("rpc.php")) {
+                // SECURITY (#3725): ALL POST requires a valid session. The old rpc.php exemption let an
+                // anonymous POST to any target containing "rpc.php" skip auth (index autocomplete leak +
+                // file write to a request-derived path). The legacy Flash client that used it is gone.
+                if (!bUserAuthenticated) {
                     log("POST rejected --noauth: " + fname, 1);
                     ps.print("HTTP/1.1 " + HTTP_UNAUTHORIZED + " Unauthorized");
                     ps.write(EOL);
@@ -10075,9 +10184,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 p("Print headers POST: " + sQueryString);
 
                 p("fname POST: '" +  fname + "'");
-                if (!fname.contains("rpc.php")) {
-                    fname = "temp_post.txt";
-                }
+                // SECURITY (#3725): never derive the output path from the request target. Always write
+                // to a fixed temp file; remember separately whether this was an rpc.php autocomplete POST.
+                boolean isRpcPost = fname.contains("rpc.php");
+                fname = "temp_post.txt";
                 String sPathDec = root + File.separator + fname;
                 //p("sPathDec: " +  sPathDec);
                 targ = new File(sPathDec);
@@ -10086,7 +10196,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 FileOutputStream outFile = new FileOutputStream(sFileNew);
 
                 String res = "";
-                if (!fname.contains("rpc.php")) {
+                if (!isRpcPost) {
                     res = "OK@@@";
                 } else {
                     boolean bRetry = true;
@@ -13623,13 +13733,16 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     type = "COMPUTER";
                 }
 
+                // SECURITY (#3717): share key/type/users are user-controlled; escape for the HTML text
+                // context (escapeHtml) and the JS-string-in-attribute context (escapeJs). Rendered by
+                // uiv5 via dangerouslySetInnerHTML, so an unescaped key was a stored XSS into the admin UI.
                 res2 += "<tr>" +
-                        "<td>" + type + "</td>" +
-                        "<td>" + key + "</td>" +
-                        (debug?"<td>" + share.getShare_token() + "</td>":"") +
-                        "<td>" + usersString + "</td>" +
-                        "<td><button type=\"button\" class=\"btn\" onclick=\"getmodal(\'" + share.getType() + "\',\'" + share.getKey() +"\')\">Edit</button>"
-                        + "   <button type=\"button\" class=\"btn\" onclick=\"confirmremoveshare(\'" + share.getType() + "\',\'" + share.getKey() +"\')\">Remove</button>" +
+                        "<td>" + escapeHtml(type) + "</td>" +
+                        "<td>" + escapeHtml(key) + "</td>" +
+                        (debug?"<td>" + escapeHtml(share.getShare_token()) + "</td>":"") +
+                        "<td>" + escapeHtml(usersString) + "</td>" +
+                        "<td><button type=\"button\" class=\"btn\" onclick=\"getmodal(\'" + escapeJs(share.getType()) + "\',\'" + escapeJs(share.getKey()) +"\')\">Edit</button>"
+                        + "   <button type=\"button\" class=\"btn\" onclick=\"confirmremoveshare(\'" + escapeJs(share.getType()) + "\',\'" + escapeJs(share.getKey()) +"\')\">Remove</button>" +
                         "</tr>";
             }
         }else{
@@ -13645,7 +13758,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
         if(share.getType().equals(ShareTypes.CLUSTER.toString())){
             title += "Computer";
         }else{
-            title += share.getType() + " " + share.getKey();
+            title += escapeHtml(share.getType()) + " " + escapeHtml(share.getKey()); // SECURITY (#3717)
         }
         String notifyprop = GetConfig("notifymail", "config/www-mailer.properties"); //props.getProperty("notifymail");
 
@@ -13653,7 +13766,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
             emailpart = "<div class=\"checkbox\"><label><input class=\"sendbymail\" type=\"checkbox\" checked=\"true\">Send share notification by email</label></div>";
         }else{
             emailpart = "<br>You have not enabled notify users via email. Click 'Email Setup' to enable it and configure yout email settings<br><button type=\"button\" class=\"btn btn-primary\" onclick=\"window.open(\'./setup.htm?spage=5&shareopenmodal=false&sharetype="
-                    + share.getType() + "&sharekey=" + share.getKey() + "\',\'_self\')\"><i class=\"icon-cog icon-white\"></i>Email setup</button>";
+                    + escapeJs(share.getType()) + "&sharekey=" + escapeJs(share.getKey()) + "\',\'_self\')\"><i class=\"icon-cog icon-white\"></i>Email setup</button>"; // SECURITY (#3717)
         }
         String headerdiv = "<div class=\"modal hide\" id=\"sharelinkModal\">"
                 + "<div class=\"modal-header\">"
@@ -13663,7 +13776,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
         String allowremote = GetConfig("allowremote", "config/www-server.properties");
         if(allowremote.equals("true")){
             bodydiv = "<div class=\"modal-body\">Send this link to a mobile device to access"
-                    + "<input class=\"span6\" readonly=\"readonly\" type=\"text\" value=\""+ link + "\" />"
+                    + "<input class=\"span6\" readonly=\"readonly\" type=\"text\" value=\""+ escapeHtml(link) + "\" />" // SECURITY (#3717)
                     + emailpart
                     + "</div>";
         }else{
