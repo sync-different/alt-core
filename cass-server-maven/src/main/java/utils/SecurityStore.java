@@ -30,7 +30,8 @@ import net.minidev.json.JSONValue;
  * H2 store behind the Admin > Activity tab (#3741), plus the auto-block list (#3743).
  *
  * - Ingest: every 5 s, new lines of {@code <logs>/<YYYYMMDD>_security.log} are copied in from a saved
- *   (file, byte offset). Identical events (ip, type, detail) within 60 s collapse into one row (cnt++).
+ *   (file, byte offset). Identical events (ip, port, type, user, status, detail) within 60 s collapse into
+ *   one row (cnt++).
  *   A lost or corrupt DB is rebuilt from the log files on disk.
  * - Retention: 90 days, for rows and for log files (deleted by exact dated name only).
  * - Auto-block: a probe burst blocks the IP for {@code autoblock.minutes} when {@code autoblock.enabled}
@@ -231,7 +232,8 @@ public final class SecurityStore {
                 long ts = num(o.get("ts"));
                 if (ts < cutoff) continue;
                 String type = str(o.get("type")), ip = str(o.get("ip")), detail = str(o.get("detail"));
-                String key = ip + "|" + type + "|" + detail;
+                // identical = same client, port, event, user, status and detail (two users' logins must not merge)
+                String key = ip + "|" + num(o.get("port")) + "|" + type + "|" + str(o.get("user")) + "|" + num(o.get("status")) + "|" + detail;
                 long[] prev = RECENT.get(key);
                 if (prev != null && ts - prev[1] <= COLLAPSE_MS) {
                     upd.setLong(1, ts);
@@ -301,6 +303,8 @@ public final class SecurityStore {
                 Set<String> cats = new HashSet<>();
                 for (String[] d : SecurityLog.TYPES.values()) cats.add(d[0]);
                 inList(where, args, "cat", q.get("cat"), cats);
+                intList(where, args, "port", q.get("port"));
+                intList(where, args, "status", q.get("status"));
                 String ip = q.get("ip");
                 if (ip != null && !ip.trim().isEmpty()) {
                     ip = ip.trim();
@@ -366,12 +370,39 @@ public final class SecurityStore {
                     types.put(t.getKey(), d);
                 }
                 out.put("types", types);
+                // ports and HTTP statuses that occur in the selected time range, for the tab's filters
+                out.put("ports", distinctInts("port", since));
+                out.put("statuses", distinctInts("status", since));
                 return out.toJSONString();
             }
         } catch (Throwable e) {
             System.err.println("[SecurityStore] query failed: " + e);
             return "{\"error\":\"query failed\"}";
         }
+    }
+
+    /** {@code col IN (n1, n2, ...)} for a comma list of integers; anything that isn't an integer is ignored. */
+    private static void intList(StringBuilder where, List<Object> args, String col, String csv) {
+        if (csv == null || csv.trim().isEmpty()) return;
+        List<Long> vals = new ArrayList<>();
+        for (String v : csv.split(",")) {
+            try { vals.add(Long.parseLong(v.trim())); } catch (NumberFormatException ignored) { }
+        }
+        if (vals.isEmpty()) { where.append(" AND 1=0"); return; }
+        where.append(" AND ").append(col).append(" IN (");
+        for (int i = 0; i < vals.size(); i++) { where.append(i == 0 ? "?" : ",?"); args.add(vals.get(i)); }
+        where.append(")");
+    }
+
+    /** Distinct values of an integer column (port / status) since a time, ascending. Called under LOCK. */
+    private static JSONArray distinctInts(String col, long since) throws Exception {
+        JSONArray a = new JSONArray();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT DISTINCT " + col + " FROM events WHERE ts_last >= ? ORDER BY " + col)) {
+            ps.setLong(1, since);
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) a.add(rs.getInt(1)); }
+        }
+        return a;
     }
 
     private static void inList(StringBuilder where, List<Object> args, String col, String csv, Set<String> allowed) {

@@ -34,6 +34,8 @@ export interface ActivityPage {
   summary24h: Record<Severity, number>;
   dropped: number;
   types: Record<string, { cat: string; sev: Severity }>;
+  ports: number[];      // ports seen in the selected time range (0 = not port-specific)
+  statuses: number[];   // HTTP statuses seen in the selected time range (0 = no HTTP response)
 }
 
 export interface ActivityFilters {
@@ -44,6 +46,8 @@ export interface ActivityFilters {
   type?: string[];
   ip?: string;
   q?: string;
+  port?: number[];
+  status?: number[];
   beforeId?: number;
   limit?: number;
 }
@@ -134,6 +138,27 @@ export const TYPE_LABEL: Record<string, string> = {
   ip_unblocked: 'Block expired',
 };
 
+/** What each port is, for the Port column and filter. */
+export const PORT_LABEL: Record<number, string> = {
+  8081: 'web', 8086: 'audio', 8087: 'upload', 1233: 'UDP discovery',
+};
+
+const STATUS_TEXT: Record<number, string> = {
+  200: 'OK', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found',
+  405: 'Method Not Allowed', 413: 'Payload Too Large', 429: 'Too Many Requests', 507: 'Insufficient Storage',
+};
+
+/** "401 Unauthorized"; 0 means the event had no HTTP response (e.g. a probe burst or a UDP probe). */
+export function statusLabel(s: number): string {
+  if (!s) return 'none';
+  return STATUS_TEXT[s] ? `${s} ${STATUS_TEXT[s]}` : String(s);
+}
+
+export function portLabel(p: number): string {
+  if (!p) return 'none';
+  return PORT_LABEL[p] ? `${p} ${PORT_LABEL[p]}` : String(p);
+}
+
 export function typeLabel(t: string): string {
   return TYPE_LABEL[t] ?? t;
 }
@@ -157,6 +182,8 @@ export async function fetchActivity(f: ActivityFilters): Promise<ActivityPage> {
   if (f.type?.length) params.type = f.type.join(',');
   if (f.ip) params.ip = f.ip;
   if (f.q) params.q = f.q;
+  if (f.port?.length) params.port = f.port.join(',');
+  if (f.status?.length) params.status = f.status.join(',');
   if (f.beforeId) params.beforeid = f.beforeId;
   params.limit = f.limit ?? 200;
   const res = await api.get('/cass/getsecurityactivity-json.fn', { baseURL: '', params });

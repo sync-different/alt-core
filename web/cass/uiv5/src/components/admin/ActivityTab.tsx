@@ -62,6 +62,8 @@ import {
   fetchActivity,
   fetchSecuritySettings,
   isProtectedIp,
+  portLabel,
+  statusLabel,
   typeLabel,
 } from '../../services/activityApi';
 import type { Actor, ActivityEvent, ActivityPage, SecuritySettings, Severity } from '../../services/activityApi';
@@ -105,6 +107,8 @@ export function ActivityTab() {
   const sev = useMemo(() => (params.get('sev') ?? '').split(',').filter(Boolean) as Severity[], [params]);
   const actor = useMemo(() => (params.get('actor') ?? '').split(',').filter(Boolean) as Actor[], [params]);
   const types = useMemo(() => (params.get('type') ?? '').split(',').filter(Boolean), [params]);
+  const ports = useMemo(() => (params.get('port') ?? '').split(',').filter(Boolean).map(Number), [params]);
+  const statuses = useMemo(() => (params.get('status') ?? '').split(',').filter(Boolean).map(Number), [params]);
   const ip = params.get('ip') ?? '';
   const q = params.get('q') ?? '';
   const from = Number(params.get('from') ?? 0);
@@ -150,8 +154,8 @@ export function ActivityTab() {
     const r = RANGES.find((x) => x.id === range);
     const since = range === 'custom' ? from : Date.now() - (r?.ms ?? 86400e3);
     const before = range === 'custom' && to ? to : undefined;
-    return { since, before, sev, actor, type: types, ip, q, limit: PAGE };
-  }, [range, from, to, sev, actor, types, ip, q]);
+    return { since, before, sev, actor, type: types, ip, q, port: ports, status: statuses, limit: PAGE };
+  }, [range, from, to, sev, actor, types, ip, q, ports, statuses]);
 
   const load = useCallback(async (older = false) => {
     const id = ++reqId.current;
@@ -227,7 +231,11 @@ export function ActivityTab() {
     }
   };
 
-  const anyFilter = sev.length || actor.length || types.length || ip || q || range !== '24h';
+  const anyFilter = sev.length || actor.length || types.length || ports.length || statuses.length || ip || q || range !== '24h';
+
+  // keep a selected value in the list even when the current range has no event with it
+  const portOptions = [...new Set([...(page?.ports ?? []), ...ports])].sort((a, b) => a - b);
+  const statusOptions = [...new Set([...(page?.statuses ?? []), ...statuses])].sort((a, b) => a - b);
 
   return (
     <Box sx={{ p: 2 }}>
@@ -322,6 +330,42 @@ export function ActivityTab() {
             ])}
           </Select>
         </FormControl>
+        <FormControl size="small" sx={{ minWidth: 130 }}>
+          <InputLabel>Port</InputLabel>
+          <Select
+            multiple label="Port" value={ports}
+            renderValue={(v) => (v.length === 1 ? portLabel(v[0]) : `${v.length} ports`)}
+            onChange={(e) => {
+              const v = e.target.value;
+              setFilter({ port: (typeof v === 'string' ? v.split(',').map(Number) : v).join(',') });
+            }}
+          >
+            {portOptions.map((p) => (
+              <MenuItem key={p} value={p} dense>
+                <Checkbox size="small" checked={ports.includes(p)} />
+                <ListItemText primary={portLabel(p)} />
+              </MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 150 }}>
+          <InputLabel>HTTP status</InputLabel>
+          <Select
+            multiple label="HTTP status" value={statuses}
+            renderValue={(v) => (v.length === 1 ? statusLabel(v[0]) : `${v.length} statuses`)}
+            onChange={(e) => {
+              const v = e.target.value;
+              setFilter({ status: (typeof v === 'string' ? v.split(',').map(Number) : v).join(',') });
+            }}
+          >
+            {statusOptions.map((st) => (
+              <MenuItem key={st} value={st} dense>
+                <Checkbox size="small" checked={statuses.includes(st)} />
+                <ListItemText primary={statusLabel(st)} />
+              </MenuItem>
+            ))}
+          </Select>
+        </FormControl>
         <TextField
           size="small" label="IP or prefix" value={ipInput} sx={{ width: 200 }}
           onChange={(e) => setIpInput(e.target.value)}
@@ -334,7 +378,7 @@ export function ActivityTab() {
           <span>
             <IconButton
               size="small" disabled={!anyFilter}
-              onClick={() => setFilter({ range: null, from: null, to: null, sev: null, actor: null, type: null, ip: null, q: null })}
+              onClick={() => setFilter({ range: null, from: null, to: null, sev: null, actor: null, type: null, port: null, status: null, ip: null, q: null })}
             >
               <ClearIcon />
             </IconButton>
@@ -352,6 +396,8 @@ export function ActivityTab() {
               <TableCell sx={{ width: 95 }}>Severity</TableCell>
               <TableCell sx={{ width: 150 }}>Actor</TableCell>
               <TableCell sx={{ width: 150 }}>IP</TableCell>
+              <TableCell sx={{ width: 70 }}>Port</TableCell>
+              <TableCell sx={{ width: 80 }}>Status</TableCell>
               <TableCell>Event</TableCell>
               <TableCell sx={{ width: 40 }} />
             </TableRow>
@@ -385,8 +431,33 @@ export function ActivityTab() {
                   {blockedSet.has(e.ip) && <Chip size="small" color="error" variant="outlined" label="blocked" sx={{ ml: 0.5, height: 18 }} />}
                 </TableCell>
                 <TableCell>
+                  {e.port ? (
+                    <Tooltip title={`${portLabel(e.port)} — filter on this port`}>
+                      <Typography component="span" variant="body2"
+                        sx={{ fontFamily: 'monospace', cursor: 'pointer', '&:hover': { textDecoration: 'underline' } }}
+                        onClick={() => setFilter({ port: String(e.port) })}>
+                        {e.port}
+                      </Typography>
+                    </Tooltip>
+                  ) : <Typography component="span" variant="body2" color="text.secondary">–</Typography>}
+                </TableCell>
+                <TableCell>
+                  {e.status ? (
+                    <Tooltip title={`${statusLabel(e.status)} — filter on this status`}>
+                      <Typography component="span" variant="body2"
+                        sx={{
+                          fontFamily: 'monospace', cursor: 'pointer', '&:hover': { textDecoration: 'underline' },
+                          color: e.status >= 400 ? 'error.main' : 'success.main',
+                        }}
+                        onClick={() => setFilter({ status: String(e.status) })}>
+                        {e.status}
+                      </Typography>
+                    </Tooltip>
+                  ) : <Typography component="span" variant="body2" color="text.secondary">–</Typography>}
+                </TableCell>
+                <TableCell>
                   <Tooltip
-                    title={`${CATEGORY_LABEL[e.cat] ?? e.cat} · port ${e.port || '–'} · status ${e.status || '–'}${e.user ? ` · user ${e.user}` : ''}`}
+                    title={`${CATEGORY_LABEL[e.cat] ?? e.cat}${e.user ? ` · user ${e.user}` : ''}`}
                   >
                     <Box>
                       <Typography
@@ -419,7 +490,7 @@ export function ActivityTab() {
             ))}
             {!loading && events.length === 0 && (
               <TableRow>
-                <TableCell colSpan={6}>
+                <TableCell colSpan={8}>
                   <Typography variant="body2" color="text.secondary" sx={{ py: 2, textAlign: 'center' }}>
                     No events match these filters.
                   </Typography>

@@ -10,7 +10,7 @@
 # tests. The auto-block setting is snapshotted and restored at the end (like phase 15's config).
 # LOCAL only: REMOTE mode is refused (it would block the tester's real IP).
 #
-# Total: 16 tests
+# Total: 17 tests
 
 source "$(cd "$(dirname "$0")" && pwd)/smoke-common.sh"
 
@@ -98,6 +98,14 @@ curl -s -o /dev/null -H "CF-Connecting-IP: $IP_ANON" -X POST --data x=1 "http://
 EV=$(events "ip=$IP_ANON")
 if echo "$EV" | grep -q " 8081 post_refused " && echo "$EV" | grep -q " 8087 upload_refused "; then pass "18.6 post_refused (8081) + upload_refused (8087)"
 else fail "18.6 POST refused" "$(echo "$EV" | head -4)"; fi
+
+# ─── 18.6b port + HTTP status filters ───
+test_start "18.6b port and HTTP status filters"
+EV=$(events "ip=$IP_ANON&port=8087&status=401")
+OTHER=$(echo "$EV" | grep -v " 8087 " | grep -c . || true)
+if echo "$EV" | grep -q " 8087 upload_refused " && [ "$OTHER" = "0" ] && [ -z "$(events "ip=$IP_ANON&port=8087&status=404")" ]; then
+    pass "18.6b port=8087&status=401 returns only that; status=404 on 8087 returns nothing"
+else fail "18.6b filters" "$(echo "$EV" | head -3)"; fi
 
 # ─── 18.7 path traversal is Critical ───
 test_start "18.7 path traversal logged as Critical"
