@@ -3681,23 +3681,19 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 // shutdown
 // *******
 
-                    if (epName.equals("shutdown.fn")) {
-                        if (bUserAuthenticated) {
-                            UserSession us = uuidmap.get(sAuthUUID);
-                            boolean isAdmin = false;
-                            if (us != null) {
-                                User user = UserCollection.getInstance().getUsersByName(us.getUsername());
-                                if (user != null && user.getRole().equals("admin")) {
-                                    isAdmin = true;
-                                }
-                            }
-                            if (isAdmin) {
-                                wf.closeDB();
-                                outFile.close();
-                                System.exit(0);
-                            }
-                        }
+                    // #3080: same path as the tray's Quit: answer first, then exit from a separate thread and
+                    // let the shutdown hook close the DB (its 5s halt guarantees termination). Exiting inline
+                    // killed the JVM before the response went out, so the admin got an empty reply.
+                    if (epName.equals("shutdown.fn") && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate
+                        pw("shutdown.fn: shutdown requested by admin session");
+                        outFile.write("{\"status\":\"shutting_down\"}".getBytes());
                         outFile.close();
+                        Thread exiter = new Thread(() -> {
+                            try { Thread.sleep(1000); } catch (InterruptedException ignored) { }
+                            System.exit(0);
+                        }, "shutdown-fn-trigger");
+                        exiter.setDaemon(true);
+                        exiter.start();
                     }
 
                     // reloadconfig.fn — admin-only, triggers immediate config reload.
