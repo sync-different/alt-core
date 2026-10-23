@@ -6208,11 +6208,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                         RSACrypto rc = new RSACrypto();
                         String publickey = rc.getPublicKey();
-                        String aesencrypt = GetConfig("aesencrypt", "config/www-server.properties");
-                        if(aesencrypt == null || aesencrypt.isEmpty()){
-                            aesencrypt = "true";
-                            UpdateConfig("aesencrypt", aesencrypt, "config/www-server.properties");
-                        }
+                        String aesencrypt = aesEncryptConfig();
 //                        String aessizeString = GetConfig("aessize", "config/www-server.properties");
                         String aessizeString = "128";
 //                        if(aessizeString == null || aessizeString.isEmpty()){
@@ -6246,7 +6242,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                             outFile.close();
                         } else {
 
-                        String aesencrypt = GetConfig("aesencrypt", "config/www-server.properties");
+                        String aesencrypt = aesEncryptConfig();
                         boolean AES = (aesencrypt != null && aesencrypt.equals("true"));
                         boolean RSA = (sEncData != null && !sEncData.isEmpty());
 
@@ -8110,7 +8106,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                     }
                                     p("sGetFileExt = " + sGetFileExt);
 
-                                    String aesencrypt = GetConfig("aesencrypt", "config/www-server.properties");
+                                    String aesencrypt = aesEncryptConfig();
 
                                     p("@@@@@@@@@@@@ ---- aesencrypt : " + aesencrypt);
                                     p("@@@@@@@@@@@@ ---- bMobile    : " + bMobile);
@@ -12651,6 +12647,14 @@ class Worker extends WebServer implements HttpConstants, Runnable {
         } catch (IOException e) {
             return "";
         }
+    }
+
+    // #3075: one place for the AES setting, so getsession.fn (what clients are told), login.fn and the
+    // file path agree. An unset value means "true", the default getsession.fn used to WRITE into
+    // www-server.properties on an anonymous request; now it's applied in memory instead.
+    String aesEncryptConfig() {
+        String v = GetConfig("aesencrypt", "config/www-server.properties");
+        return (v == null || v.trim().isEmpty()) ? "true" : v.trim();
     }
 
     String GetConfig(String _name, String _config) {
