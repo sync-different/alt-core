@@ -41,6 +41,7 @@ rtserver-maven/src/main/java/.DS_Store
 /rtserver/config/*-multicluster.properties
 
 /rtserver/streaming
+/rtserver/security
 /rtserver/incoming
 /rtserver/testdb*
 /rtserver/batch*.idx

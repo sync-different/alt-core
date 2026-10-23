@@ -534,6 +534,7 @@ public class App {
         // any blocking non-daemon thread (Netty, RT workers, Scanner, etc.),
         // so we just trigger exit and let the hook guarantee termination.
         System.out.println("tray: quit requested");
+        utils.SecurityLog.event("server_shutdown", utils.SecurityLog.ADMIN, "-", 0, "tray", "Quit from the menu bar", 0);   // #3740
         new Thread(() -> System.exit(0), "tray-quit-trigger").start();
     }
 

@@ -176,8 +176,8 @@ public class WebServer extends AbstractService {
     static HashMap<String,String> probes = new HashMap<String, String>();
 
     // Login rate limiting: tracks failed attempts per IP
-    private static final int MAX_LOGIN_ATTEMPTS = 5;
-    private static final long LOGIN_LOCKOUT_MS = 5 * 60 * 1000; // 5 minutes
+    static final int MAX_LOGIN_ATTEMPTS = 5;
+    static final long LOGIN_LOCKOUT_MS = 5 * 60 * 1000; // 5 minutes
     private static final Hashtable<String, long[]> loginAttempts = new Hashtable<>();
 
     static boolean isLoginRateLimited(String clientIP) {
@@ -248,7 +248,8 @@ public class WebServer extends AbstractService {
         "chat_push.fn", "applytags.fn", "getscannewsack.fn", "gen_public.fn", "logout.fn",
         "serverupdateproperty.fn", "setfiletypes-json.fn", "setup.htm", "setconfig.htm", "bulker.php",
         "addmulticluster.fn", "removemulticluster.fn", "saveloginmulticluster.fn",
-        "savepropertymulticluster.fn", "fbpublish.fn", "openfile.fn"));
+        "savepropertymulticluster.fn", "fbpublish.fn", "openfile.fn",
+        "setsecuritysettings-json.fn", "blockip.fn", "unblockip.fn"));   // #3742
 
     // Record the request headers the CSRF check needs: [0]=Sec-Fetch-Site [1]=Origin [2]=Referer
     // [3]=Host [4]=X-Forwarded-Host. One call per header line keeps handleClient() small.
@@ -735,6 +736,8 @@ public class WebServer extends AbstractService {
             uuidmap.remove(sUUID);
             pw("[session] expired uuid (age " + ((now - t.getLoginTime())/60000) + "m, idle "
                + ((now - t.getLastSeen())/60000) + "m) — evicted (#3074)");
+            utils.SecurityLog.event("session_expired", utils.SecurityLog.AUTH, "-", port, t.getUsername(),
+                    "session expired (age " + ((now - t.getLoginTime())/60000) + " min, idle " + ((now - t.getLastSeen())/60000) + " min)", 0);
             return null;
         }
         t.setLastSeen(now);   // sliding idle window
@@ -1855,6 +1858,11 @@ public class WebServer extends AbstractService {
         // files on each call (10 simultaneous requests → 9/10 timed out at 30s).
         startConfigReloader();
 
+        // #3740/#3741: security activity log (logs/<date>_security.log -> H2 in ../rtserver/security), for
+        // uiv5 Admin > Activity. LocalIP is read live: the tunnel peer is loopback or LocalIP (#3127).
+        utils.SecurityLog.setLocalIpSupplier(() -> LocalIP);
+        utils.SecurityLog.init(appendageRW + "logs", appendageRW + "../rtserver/security");
+
         ServerSocket ss = new ServerSocket(port);
         while (!shutdown) {
             Socket s = ss.accept();
@@ -2272,6 +2280,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
             // #3730: compute the targeted endpoint once, from the path only. Every handler below
             // matches on epName.equals(...) rather than fname.contains(...).
             final String epName = endpointOf(fname);
+            // #3740/#3743: client IP + session for the security log; an auto-blocked IP is refused here,
+            // before any parsing, auth or dispatch.
+            secBegin(s.getInetAddress().getHostAddress(), text, fname, sAuthUUID, bUserAuthenticated);
+            if (utils.SecurityStore.isBlocked(secIp)) { rejectBlocked(ps); return; }
 
 
             //File targ = new File(WebServer.root, fname);
@@ -2300,6 +2312,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         // Security: validate decoded path is within allowed directories
                         if (!isPathWithinAllowedDirs(sPathDec)) {
                             log("SECURITY: Base64 path traversal blocked: " + sPathDec + " from " + s.getInetAddress().getHostAddress(), 0);
+                            sec("path_traversal", secPath, 403);
                             sPathDec = ""; // Clear path so file won't be found/served
                         }
                     } else {
@@ -2461,6 +2474,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                 pw("[b64-serve] SECURITY: direct file serve refused (no full session, outside allowed dirs, or folder ACL) path="
                                     + sPathDec_test);
                                 sPathDec = "invalid1";
+                                sec(secAuthed ? "acl_denied" : "get_refused", secPath, 403);
                             }
                         }
                         p("req_decrypted: '" + sPathDec + "'");
@@ -3441,6 +3455,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     String legacyBase = new File(sPathDec2).getName();
                     if (legacyBase != null && LEGACY_STATIC_DENY.contains(legacyBase.toLowerCase())) {
                         pw("[sec #3727] refused legacy static page via fallthrough: " + fname);
+                        sec("dangerous_endpoint", secPath, 404);
                         sPathDec2 = "";
                     }
                 }
@@ -3478,6 +3493,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 // && bUserAuthenticated` handler is unreachable and falls through to not-found. The dead
                 // handler bodies + the pw=/password machinery are a separate cosmetic cleanup.
                 bPasswordValid = false;
+                if (!genFile && !secAuthed && !targ.exists()) secStatic404();   // #3740
 
                 //p("Sbackupmode1[b]: " + sBackupMode1);
 
@@ -3510,6 +3526,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // as unauthenticated (so it cannot browse/search/enumerate as the target user).
                     // SECURITY (#3734 CSRF, #3715/#3142 public-link scope): demote the session if needed.
                     int demote = sessionDemotion(epName, fname, csrfH, sAuthUUID, bUserAuthenticated);
+                    secDispatch(epName, demote, sAuthUUID, bUserAuthenticated, bAltRequestHeader);   // #3740
                     if (demote != 0) { bUserAuthenticated = false; if (demote == 1) sAuthUUID = ""; }
 
                     if (epName.equals("getscannewsack.fn") && bUserAuthenticated){ // SECURITY (#3722): was ungated (anon state change)
@@ -4742,109 +4759,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         p("   ***   -----setfolderperm.fn - sFolder: '" + sFolder + "'");
                         p("   ***   permissions: '" + sPermissions + "'");
 
-                        String decodedFolder = URLDecoder.decode(sFolder, "UTF-8");
-                        p("decoded folder: " + decodedFolder);
-
-                        // Get current user info - only admins can set permissions
-                        UserSession us = uuidmap.get(sAuthUUID);
-                        String currentUser = null;
-                        boolean isAdmin = false;
-                        if (us != null) {
-                            currentUser = us.getUsername();
-                            UserCollection uc = UserCollection.getInstance();
-                            User user = uc.getUsersByName(currentUser);
-                            if (user != null && user.getRole().equals("admin")) {
-                                isAdmin = true;
-                            }
-                        }
-                        p("currentUser: " + currentUser + ", isAdmin: " + isAdmin);
-
-                        String resultMsg;
-                        if (!isAdmin) {
-                            resultMsg = "{\"success\":false,\"error\":\"Permission denied. Admin role required.\"}";
-                            p("setfolderperm.fn: permission denied - not admin");
-                        } else if (sPermissions == null || sPermissions.isEmpty()) {
-                            resultMsg = "{\"success\":false,\"error\":\"No permissions data provided.\"}";
-                            p("setfolderperm.fn: no permissions data");
-                        } else {
-                            try {
-                                // Build the path to .acl.hivebot file
-                                String aclFilePath = decodedFolder + File.separator + ".acl.hivebot";
-                                File aclFile = new File(aclFilePath);
-                                p("ACL file path: " + aclFilePath);
-
-                                // Parse the JSON permissions array
-                                // Format: [{"username":"user1","permission":"rw","depth":"*"},...]
-                                Properties aclProps = new Properties();
-
-                                // Simple JSON parsing (without external library)
-                                String jsonArray = sPermissions.trim();
-                                if (jsonArray.startsWith("[") && jsonArray.endsWith("]")) {
-                                    jsonArray = jsonArray.substring(1, jsonArray.length() - 1);
-
-                                    // Split by },{ to get individual objects
-                                    String[] items = jsonArray.split("\\},\\s*\\{");
-                                    for (String item : items) {
-                                        // Clean up the item
-                                        item = item.replace("{", "").replace("}", "").trim();
-                                        if (item.isEmpty()) continue;
-
-                                        // Parse username, permission, and depth from the item
-                                        String username = null;
-                                        String permission = null;
-                                        String depth = "."; // Default to current folder only
-
-                                        String[] parts = item.split(",");
-                                        for (String part : parts) {
-                                            part = part.trim();
-                                            if (part.contains("\"username\"")) {
-                                                // Extract value after the colon
-                                                int colonPos = part.indexOf(":");
-                                                if (colonPos >= 0) {
-                                                    username = part.substring(colonPos + 1).trim()
-                                                            .replace("\"", "").trim();
-                                                }
-                                            } else if (part.contains("\"permission\"")) {
-                                                int colonPos = part.indexOf(":");
-                                                if (colonPos >= 0) {
-                                                    permission = part.substring(colonPos + 1).trim()
-                                                            .replace("\"", "").trim();
-                                                }
-                                            } else if (part.contains("\"depth\"")) {
-                                                int colonPos = part.indexOf(":");
-                                                if (colonPos >= 0) {
-                                                    depth = part.substring(colonPos + 1).trim()
-                                                            .replace("\"", "").trim();
-                                                    // Validate depth value
-                                                    if (!".".equals(depth) && !"*".equals(depth)) {
-                                                        depth = "."; // Default to current folder only
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        if (username != null && permission != null) {
-                                            // Store as "permission,depth" format (e.g., "rw,*" or "r,.")
-                                            String value = permission + "," + depth;
-                                            p("Adding permission: " + username + "=" + value);
-                                            aclProps.setProperty(username, value);
-                                        }
-                                    }
-                                }
-
-                                // Write the properties file
-                                FileOutputStream fos = new FileOutputStream(aclFile);
-                                aclProps.store(fos, "Folder permissions - managed by Alterante");
-                                fos.close();
-
-                                resultMsg = "{\"success\":true}";
-                                p("setfolderperm.fn: saved successfully");
-                            } catch (Exception e) {
-                                p("setfolderperm.fn error: " + e.getMessage());
-                                e.printStackTrace();
-                                resultMsg = "{\"success\":false,\"error\":\"" + e.getMessage().replace("\"", "'") + "\"}";
-                            }
-                        }
+                        String resultMsg = setFolderPermJson(sFolder, sPermissions, sAuthUUID);   // out of line: 64KB limit
 
                         outFile.write(resultMsg.getBytes("UTF-8"));
                         outFile.close();
@@ -5003,6 +4918,12 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
 // getfiletypes-json.fn - uiv5 Admin "File types" tab: catalog + selection (admin only)
 // See internal/PROJECT_TAB_ADMIN_FILETYPES.md and utils.FileTypesConfig.
+                    // #3742 Admin > Activity endpoints (admin only; the work is in secEndpoint, for the 64KB limit)
+                    if (SEC_ENDPOINTS.contains(epName) && isRequestAdmin(sAuthUUID, bUserAuthenticated)) {   // SECURITY: auth gate
+                        outFile.write(secEndpoint(epName, bAltRequestHeader).getBytes("UTF-8"));
+                        outFile.close();
+                    }
+
                     if (epName.equals("getfiletypes-json.fn")) {
                         String ftResultMsg;
                         if (!isRequestAdmin(sAuthUUID, bUserAuthenticated)) {
@@ -5052,6 +4973,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         }
                         if (!gfAllowed) {
                             pw("[getfolders.fn] SECURITY: denied listing " + sFolder);
+                            sec(secAuthed ? "acl_denied" : "get_refused", secPath, 403);
                             outFile.write("<ul class='jqueryFileTree' style='display: none;'></ul>".getBytes());
                             outFile.close();
                         } else
@@ -6264,6 +6186,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                         String loginClientIP = rateLimitKey(s.getInetAddress().getHostAddress(), text);
                         if (isLoginRateLimited(loginClientIP)) {
                             log("Login rate limited for IP: " + loginClientIP, 0);
+                            sec("login_rate_limited", "/cass/login.fn", 429);
                             String rateLimitMsg = getNavbarMenu(false, "", "", true, false);
                             rateLimitMsg += "<!-- rate_limited -->";
                             outFile.write(rateLimitMsg.getBytes());
@@ -6416,6 +6339,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                     us.setRemoteCluster(cluster);
                                 uuidmap.put(sessionUuid, us);
                                 uuid = sessionUuid; // Pass to printHeaders so it doesn't create a duplicate session
+                                secLogin(true, sBoxUser, sessionUuid, loginClientIP);   // #3740
                                 p("Stored session for user: " + sBoxUser + " with UUID: " + sessionUuid);
 
                                 if(bMobile){
@@ -6432,6 +6356,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                 }
                             } else{
                                 recordFailedLogin(loginClientIP);
+                                secLogin(false, sBoxUser, null, loginClientIP);   // #3740
                                 p("login-fn: CASE ELSE");
                                 res = getNavbarMenu(false, sBoxUser, sBoxPassword, true, !cluster.isEmpty());
                             }
@@ -8076,6 +8001,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                     String aclUser = (us != null) ? us.getUsername() : null;
                                     if (aclFolder != null && !userCanReadFolder(aclFolder, aclUser, false)) {
                                         pw("[acl] getfile.fn denied by folder ACL user=" + aclUser + " md5=" + sNamer + " folder=" + aclFolder);
+                                        sec("acl_denied", secPath, 403);
                                         aclDenyGetfile = true;
                                     }
                                 }
@@ -10385,6 +10311,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 // file write to a request-derived path). The legacy Flash client that used it is gone.
                 if (!bUserAuthenticated) {
                     log("POST rejected --noauth: " + fname, 1);
+                    sec("post_refused", secPath, 401);
                     ps.print("HTTP/1.1 " + HTTP_UNAUTHORIZED + " Unauthorized");
                     ps.write(EOL);
                     ps.print("Content-type: text/plain");
@@ -10397,7 +10324,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     return;
                 }
                 // SECURITY (#3077): refuse an oversized POST body before reading it.
-                if (postTooLarge(csrfH)) { rejectPost413(ps, s, fname, csrfH[5]); return; }
+                if (postTooLarge(csrfH)) { sec("post_too_large", secPath, 413); rejectPost413(ps, s, fname, csrfH[5]); return; }
 
                 String sQueryStringTmp = processPost(ps, nread);
 
@@ -12664,6 +12591,301 @@ class Worker extends WebServer implements HttpConstants, Runnable {
     // #3075: one place for the AES setting, so getsession.fn (what clients are told), login.fn and the
     // file path agree. An unset value means "true", the default getsession.fn used to WRITE into
     // www-server.properties on an anonymous request; now it's applied in memory instead.
+    // setfolderperm.fn body, moved out of handleClient() to keep it under the JVM 64KB method limit (#3740).
+    String setFolderPermJson(String sFolder, String sPermissions, String sAuthUUID) throws IOException {
+                        String decodedFolder = URLDecoder.decode(sFolder, "UTF-8");
+                        p("decoded folder: " + decodedFolder);
+
+                        // Get current user info - only admins can set permissions
+                        UserSession us = uuidmap.get(sAuthUUID);
+                        String currentUser = null;
+                        boolean isAdmin = false;
+                        if (us != null) {
+                            currentUser = us.getUsername();
+                            UserCollection uc = UserCollection.getInstance();
+                            User user = uc.getUsersByName(currentUser);
+                            if (user != null && user.getRole().equals("admin")) {
+                                isAdmin = true;
+                            }
+                        }
+                        p("currentUser: " + currentUser + ", isAdmin: " + isAdmin);
+
+                        String resultMsg;
+                        if (!isAdmin) {
+                            resultMsg = "{\"success\":false,\"error\":\"Permission denied. Admin role required.\"}";
+                            p("setfolderperm.fn: permission denied - not admin");
+                        } else if (sPermissions == null || sPermissions.isEmpty()) {
+                            resultMsg = "{\"success\":false,\"error\":\"No permissions data provided.\"}";
+                            p("setfolderperm.fn: no permissions data");
+                        } else {
+                            try {
+                                // Build the path to .acl.hivebot file
+                                String aclFilePath = decodedFolder + File.separator + ".acl.hivebot";
+                                File aclFile = new File(aclFilePath);
+                                p("ACL file path: " + aclFilePath);
+
+                                // Parse the JSON permissions array
+                                // Format: [{"username":"user1","permission":"rw","depth":"*"},...]
+                                Properties aclProps = new Properties();
+
+                                // Simple JSON parsing (without external library)
+                                String jsonArray = sPermissions.trim();
+                                if (jsonArray.startsWith("[") && jsonArray.endsWith("]")) {
+                                    jsonArray = jsonArray.substring(1, jsonArray.length() - 1);
+
+                                    // Split by },{ to get individual objects
+                                    String[] items = jsonArray.split("\\},\\s*\\{");
+                                    for (String item : items) {
+                                        // Clean up the item
+                                        item = item.replace("{", "").replace("}", "").trim();
+                                        if (item.isEmpty()) continue;
+
+                                        // Parse username, permission, and depth from the item
+                                        String username = null;
+                                        String permission = null;
+                                        String depth = "."; // Default to current folder only
+
+                                        String[] parts = item.split(",");
+                                        for (String part : parts) {
+                                            part = part.trim();
+                                            if (part.contains("\"username\"")) {
+                                                // Extract value after the colon
+                                                int colonPos = part.indexOf(":");
+                                                if (colonPos >= 0) {
+                                                    username = part.substring(colonPos + 1).trim()
+                                                            .replace("\"", "").trim();
+                                                }
+                                            } else if (part.contains("\"permission\"")) {
+                                                int colonPos = part.indexOf(":");
+                                                if (colonPos >= 0) {
+                                                    permission = part.substring(colonPos + 1).trim()
+                                                            .replace("\"", "").trim();
+                                                }
+                                            } else if (part.contains("\"depth\"")) {
+                                                int colonPos = part.indexOf(":");
+                                                if (colonPos >= 0) {
+                                                    depth = part.substring(colonPos + 1).trim()
+                                                            .replace("\"", "").trim();
+                                                    // Validate depth value
+                                                    if (!".".equals(depth) && !"*".equals(depth)) {
+                                                        depth = "."; // Default to current folder only
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (username != null && permission != null) {
+                                            // Store as "permission,depth" format (e.g., "rw,*" or "r,.")
+                                            String value = permission + "," + depth;
+                                            p("Adding permission: " + username + "=" + value);
+                                            aclProps.setProperty(username, value);
+                                        }
+                                    }
+                                }
+
+                                // Write the properties file
+                                FileOutputStream fos = new FileOutputStream(aclFile);
+                                aclProps.store(fos, "Folder permissions - managed by Alterante");
+                                fos.close();
+
+                                resultMsg = "{\"success\":true}";
+                                p("setfolderperm.fn: saved successfully");
+                            } catch (Exception e) {
+                                p("setfolderperm.fn error: " + e.getMessage());
+                                e.printStackTrace();
+                                resultMsg = "{\"success\":false,\"error\":\"" + e.getMessage().replace("\"", "'") + "\"}";
+                            }
+                        }
+        return resultMsg;
+    }
+
+    // ---- #3740 security activity log: per-request context ----
+    // A Worker serves one request at a time, so these are reset by secBegin() for every request.
+    String secIp = "-";
+    String secPath = "";
+    String secUuid = "";
+    boolean secAuthed = false;
+    boolean secLogged = false;   // this request already produced an event
+
+    // State-changing admin endpoints -> admin-change event type. Logged at dispatch when an admin calls
+    // one (the detail is the request, secrets masked); a non-admin calling one is logged as a refusal.
+    static final java.util.Map<String, String> SEC_ADMIN_CHANGE = new java.util.HashMap<>();
+    static {
+        SEC_ADMIN_CHANGE.put("adduser.fn", "user_added");
+        SEC_ADMIN_CHANGE.put("deluser.fn", "user_removed");
+        SEC_ADMIN_CHANGE.put("setuserpassword.fn", "user_password_changed");
+        SEC_ADMIN_CHANGE.put("setuseremail.fn", "user_email_changed");
+        SEC_ADMIN_CHANGE.put("setadminpassword.fn", "admin_password_changed");
+        SEC_ADMIN_CHANGE.put("setfolderperm.fn", "acl_changed");
+        SEC_ADMIN_CHANGE.put("doshare.fn", "share_changed");
+        SEC_ADMIN_CHANGE.put("doshare_webapp.fn", "share_changed");
+        SEC_ADMIN_CHANGE.put("removeshare.fn", "share_changed");
+        SEC_ADMIN_CHANGE.put("setfolder-json.fn", "scan_folders_changed");
+        SEC_ADMIN_CHANGE.put("setfiletypes-json.fn", "file_types_changed");
+        SEC_ADMIN_CHANGE.put("serverupdateproperty.fn", "config_changed");
+        SEC_ADMIN_CHANGE.put("shutdown.fn", "server_shutdown");
+    }
+    // Admin endpoints that also require X-Alt-Request: without it the handler refuses, so the request is
+    // logged as a refusal, not as a change. (The #3742 setters log their own outcome in secEndpoint.)
+    static final java.util.Set<String> SEC_NEEDS_ALT = new java.util.HashSet<>(java.util.Arrays.asList(
+        "setfiletypes-json.fn", "serverupdateproperty.fn"));
+
+    // #3742: Admin > Activity endpoints. All admin-only (checked in the dispatch condition); the three
+    // state-changing ones are also CSRF_PROTECTED and need X-Alt-Request, like setfiletypes-json.fn.
+    static final java.util.Set<String> SEC_ENDPOINTS = new java.util.HashSet<>(java.util.Arrays.asList(
+        "getsecurityactivity-json.fn", "getsecuritysettings-json.fn", "setsecuritysettings-json.fn",
+        "blockip.fn", "unblockip.fn"));
+
+    // Query parameters of this request, URL-decoded (the handlers' shared parser doesn't know these names).
+    java.util.Map<String, String> secQuery() {
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        int q = secPath.indexOf('?');
+        if (q < 0) return m;
+        for (String kv : secPath.substring(q + 1).split("&")) {
+            int e = kv.indexOf('=');
+            if (e <= 0) continue;
+            try {
+                m.put(kv.substring(0, e).toLowerCase(), URLDecoder.decode(kv.substring(e + 1), "UTF-8"));
+            } catch (Exception ex) { /* skip a malformed pair */ }
+        }
+        return m;
+    }
+
+    String secEndpoint(String epName, boolean altRequest) {
+        java.util.Map<String, String> q = secQuery();
+        if (epName.equals("getsecurityactivity-json.fn")) return utils.SecurityStore.queryJson(q);
+        if (epName.equals("getsecuritysettings-json.fn")) return utils.SecurityStore.settingsJson();
+        net.minidev.json.JSONObject r = new net.minidev.json.JSONObject();
+        if (!altRequest) {
+            pw(epName + ": rejected - missing X-Alt-Request header (possible CSRF)");
+            sec("admin_refused", secPath + " (missing X-Alt-Request)", 403);
+            r.put("success", false);
+            r.put("error", "missing X-Alt-Request header");
+            return r.toJSONString();
+        }
+        String err;
+        if (epName.equals("setsecuritysettings-json.fn")) {
+            err = utils.SecurityStore.saveSettings(
+                    q.containsKey("autoblock") ? Boolean.valueOf("true".equalsIgnoreCase(q.get("autoblock"))) : null,
+                    secInt(q.get("blockminutes")), secInt(q.get("burstthreshold")), secInt(q.get("burstwindowseconds")));
+        } else if (epName.equals("blockip.fn")) {
+            Integer minutes = secInt(q.get("minutes"));
+            String who = secUser();
+            err = utils.SecurityStore.block(q.get("ip"), minutes != null ? minutes : 1440,
+                    q.containsKey("reason") ? q.get("reason") : "blocked by admin", who == null ? "admin" : who);
+        } else {
+            err = utils.SecurityStore.unblock(q.get("ip")) ? null : "IP is not blocked";
+        }
+        r.put("success", err == null);
+        if (err != null) r.put("error", err);
+        // Logged with the outcome, so a refused change never reads as done.
+        String change = epName.equals("setsecuritysettings-json.fn") ? "autoblock_settings_changed"
+                : epName.equals("blockip.fn") ? "ip_blocked_by_admin" : "ip_unblocked_by_admin";
+        sec(err == null ? change : "admin_refused", secPath + (err == null ? "" : " (" + err + ")"), err == null ? 200 : 400);
+        return r.toJSONString();
+    }
+
+    static Integer secInt(String v) {
+        try { return v == null || v.trim().isEmpty() ? null : Integer.valueOf(v.trim()); } catch (Exception e) { return -1; }
+    }
+    // Anonymous GETs that are expected (endpoints.tsv tier "none"), plus the internal-secret endpoints,
+    // which never carry a session. Anything else without a session is logged as refused.
+    static final java.util.Set<String> SEC_ANON_OK = new java.util.HashSet<>(java.util.Arrays.asList(
+        "getsession.fn", "login.fn", "getcluster.fn", "index.htm", "about.htm", "eula.htm", "welcome.htm",
+        "fileexist.fn", "setnode.php", "favicon.ico"));
+
+    void secBegin(String peerIp, String reqText, String fname, String authUuid, boolean authed) {
+        secIp = rateLimitKey(peerIp, reqText);
+        String path = fname.replace(File.separatorChar, '/');
+        secPath = path.startsWith("/") ? path : "/" + path;
+        secUuid = authUuid == null ? "" : authUuid;
+        secAuthed = authed;
+        secLogged = false;
+    }
+
+    String secActor() {
+        if (!secAuthed) return utils.SecurityLog.UNAUTH;
+        UserSession us = uuidmap.get(secUuid);
+        if (us == null || us.isPublicLink()) return utils.SecurityLog.UNAUTH;   // a public link is not a session (#3142)
+        return isRequestAdmin(secUuid, true) ? utils.SecurityLog.ADMIN : utils.SecurityLog.AUTH;
+    }
+
+    String secUser() {
+        UserSession us = secAuthed ? uuidmap.get(secUuid) : null;
+        if (us == null) return null;
+        return us.isPublicLink() ? us.getUsername() + " (public link)" : us.getUsername();
+    }
+
+    void sec(String type, String detail, int status) {
+        try {
+            secLogged = true;
+            utils.SecurityLog.event(type, secActor(), secIp, port, secUser(), detail, status);
+        } catch (Throwable e) { /* logging must never break a request */ }
+    }
+
+    // At dispatch (after the session is final, before handlers run). Out of line for the 64KB limit.
+    void secDispatch(String epName, int demote, String authUuid, boolean authed, boolean altRequest) {
+        secUuid = authUuid == null ? "" : authUuid;
+        secAuthed = authed;
+        if (demote == 1) { sec(utils.SecurityLog.ADMIN.equals(secActor()) ? "csrf_refused_admin" : "csrf_refused", secPath, 403); secAuthed = false; return; }
+        if (demote == 2) { sec("publink_scope", secPath, 401); secAuthed = false; return; }
+        if (!secAuthed) {
+            if (!SEC_ANON_OK.contains(epName) && !epName.startsWith("navbar2")) sec("get_refused", secPath, 401);
+            return;
+        }
+        String change = SEC_ADMIN_CHANGE.get(epName);
+        if (epName.equals("logout.fn")) change = secPath.contains("targetUuid=") ? "session_revoked" : null;
+        if (epName.equals("setup.htm") && secPath.contains("cpage=")) change = "setup_changed";
+        if (epName.equals("logout.fn") && change == null) { sec("logout", secPath, 200); return; }
+        if (change == null) {
+            if (SEC_ENDPOINTS.contains(epName) && !utils.SecurityLog.ADMIN.equals(secActor())) sec("admin_refused", secPath, 403);
+            return;
+        }
+        String actor = secActor();
+        if (utils.SecurityLog.ADMIN.equals(actor)) {
+            utils.SecurityLog.noteAdminIp(secIp);
+            if (SEC_NEEDS_ALT.contains(epName) && !altRequest) sec("admin_refused", secPath + " (missing X-Alt-Request)", 403);
+            else sec(change, secPath, 200);
+        }
+        else if (!epName.equals("logout.fn")) sec("admin_refused", secPath, 403);
+    }
+
+    // An anonymous GET that matched no file (and no handler). The SPA fallback and real files never get here.
+    void secStatic404() {
+        if (!secLogged) sec("get_refused", secPath, 404);
+    }
+
+    void secLogin(boolean ok, String user, String newUuid, String clientIp) {
+        try {
+            boolean adminUser = isAdminUser(user);
+            if (ok) {
+                if (adminUser) utils.SecurityLog.noteAdminIp(secIp);
+                utils.SecurityLog.event(adminUser ? "admin_login" : "user_login", adminUser ? utils.SecurityLog.ADMIN : utils.SecurityLog.AUTH,
+                        secIp, port, user, null, 200);
+                return;
+            }
+            utils.SecurityLog.event(adminUser ? "login_failed_admin" : "login_failed", utils.SecurityLog.UNAUTH,
+                    secIp, port, user, adminUser ? "wrong password for an admin account" : "wrong password or unknown user", 401);
+            if (isLoginRateLimited(clientIp)) {
+                utils.SecurityLog.event("login_lockout", utils.SecurityLog.UNAUTH, secIp, port, user,
+                        MAX_LOGIN_ATTEMPTS + " failed logins: locked out for " + (LOGIN_LOCKOUT_MS / 60000) + " min", 429);
+            }
+        } catch (Throwable e) { /* logging must never break a request */ }
+    }
+
+    // #3743: minimal 403 for an auto-blocked IP; nothing else of the request is processed.
+    void rejectBlocked(PrintStream ps) throws IOException {
+        ps.print("HTTP/1.1 403 Forbidden");
+        ps.write(EOL);
+        ps.print("Content-type: text/plain");
+        ps.write(EOL);
+        ps.print("Content-length: 0");
+        ps.write(EOL);
+        ps.write(EOL);
+        ps.close();
+        s.close();
+    }
+
     String aesEncryptConfig() {
         String v = GetConfig("aesencrypt", "config/www-server.properties");
         return (v == null || v.trim().isEmpty()) ? "true" : v.trim();

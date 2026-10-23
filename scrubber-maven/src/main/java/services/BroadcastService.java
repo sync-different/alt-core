@@ -181,6 +181,8 @@ public class BroadcastService implements Runnable {
                     clientSocket.close();
                     
                     if(ipaddress!=null){
+                        // #3740: an unauthenticated LAN probe that this node answers with its node info.
+                        if ("server".equals(NetUtils.getMode())) utils.SecurityLog.lanProbe(ipaddress.getHostAddress(), PORT_FROM);
                         int sendCount=0;
                         while(sendCount<5){
                             sendCount++;

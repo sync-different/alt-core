@@ -150,6 +150,18 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
     // SECURITY (#3077): non-OK status for this upload (413 too large / 507 disk floor), and the
     // body bytes seen so far, for transfers without a reliable Content-Length.
     private HttpResponseStatus uploadRejectStatus = null;
+    // #3740 security activity log: client IP (CF-Connecting-IP when the peer is the tunnel) and our port.
+    private String secIp = "-";
+    private int secPort = 0;
+    private String secPath = "";
+
+    private void sec(String type, String detail, int status) {
+        try {
+            String actor = uploadUser == null ? utils.SecurityLog.UNAUTH
+                    : (javaapplication1.WebServer.isAdminUser(uploadUser) ? utils.SecurityLog.ADMIN : utils.SecurityLog.AUTH);
+            utils.SecurityLog.event(type, actor, secIp, secPort, uploadUser, secPath + (detail == null ? "" : " " + detail), status);
+        } catch (Throwable e) { /* logging must never break an upload */ }
+    }
     private long uploadBytesSeen = 0;
 
     // #3077 upload limits, from <appendage>config/www-server.properties, re-read at most every 30s:
@@ -207,6 +219,20 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
         if (msg instanceof HttpRequest) {
             HttpRequest request = this.request = (HttpRequest) msg;
             URI uri = new URI(request.getUri());
+
+            // #3740/#3743: who is this, and are they auto-blocked? Checked before anything else.
+            try {
+                java.net.InetSocketAddress peer = (java.net.InetSocketAddress) ctx.channel().remoteAddress();
+                secIp = utils.SecurityLog.clientIp(peer.getAddress().getHostAddress(), request.headers().get("CF-Connecting-IP"));
+                secPort = ((java.net.InetSocketAddress) ctx.channel().localAddress()).getPort();
+            } catch (Exception ex) { secIp = "-"; }
+            secPath = request.getMethod() + " " + request.getUri();
+            if (utils.SecurityStore.isBlocked(secIp)) {
+                FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.FORBIDDEN);
+                resp.headers().set(Names.CONTENT_LENGTH, 0);
+                ctx.channel().writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
+                return;
+            }
 
             responseContent.setLength(0);
             responseContent.append("WELCOME TO THE WILD WILD WEB SERVER\r\n");
@@ -268,6 +294,7 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                     }
                 }
                 boolean authenticated = false;
+                boolean publinkToken = false;
                 uploadUser = null;
                 uploadForbidden = false;
                 if (authUuid != null && HttpUploadServer.uuidmap != null) {
@@ -280,12 +307,14 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                         // (#3142). It must never be able to upload.
                         if (us.isPublicLink()) {
                             authenticated = false;
+                            publinkToken = true;
                         } else {
                             uploadUser = us.getUsername();
                         }
                     }
                 }
                 if (!authenticated) {
+                    sec(publinkToken ? "upload_refused_publink" : "upload_refused", publinkToken ? "(public-link token)" : "(no session)", 401);
                     FullHttpResponse resp = new DefaultFullHttpResponse(
                         HttpVersion.HTTP_1_1, HttpResponseStatus.UNAUTHORIZED);
                     resp.headers().set(Names.CONTENT_TYPE, "text/plain; charset=UTF-8");
@@ -312,6 +341,8 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                     early = HttpResponseStatus.INSUFFICIENT_STORAGE;
                 }
                 if (early != null) {
+                    sec(early == HttpResponseStatus.INSUFFICIENT_STORAGE ? "upload_disk_full" : "upload_too_large",
+                            "declared=" + declaredLen + " free=" + freeBytes, early.code());
                     System.err.println("SECURITY: upload refused (" + early.code() + ") user=" + uploadUser
                             + " declared=" + declaredLen + " free=" + freeBytes);
                     FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, early);
@@ -379,6 +410,7 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                 uploadBytesSeen += chunk.content().readableBytes();
                 if (maxUploadRequestBytes > 0 && uploadBytesSeen > maxUploadRequestBytes) {
                     System.err.println("SECURITY: upload refused (413) mid-stream user=" + uploadUser + " bytes=" + uploadBytesSeen);
+                    sec("upload_too_large", "mid-stream bytes=" + uploadBytesSeen, 413);
                     uploadRejectStatus = HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE;
                     responseContent.append("\r\nUPLOAD ERROR: request exceeds maxuploadrequestmb\r\n");
                     writeResponse(ctx.channel());
@@ -509,6 +541,7 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                         targetFolder = targetFolder.replace("\n", "").replace("\r", "");
                         if (targetFolder.contains("..")) {
                             System.err.println("SECURITY: targetFolder contains path traversal: " + targetFolder);
+                            sec("path_traversal", "targetFolder=" + targetFolder, 400);
                             targetFolder = null;
                         }
                     }
@@ -526,6 +559,7 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                         if (!javaapplication1.WebServer.folderAclAllows(decodedTarget, uploadUser, uploaderIsAdmin, 'w')) {
                             System.err.println("SECURITY: upload refused, no write permission on targetFolder for user="
                                     + uploadUser + " folder=" + decodedTarget);
+                            sec("acl_denied", "write denied: " + decodedTarget, 403);
                             responseContent.append("\r\nSECURITY ERROR: no write permission for the target folder\r\n");
                             uploadForbidden = true;
                             return;
@@ -595,6 +629,7 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                         if (parts != null) for (File f : parts) if (f.getName().startsWith(prefix) && f.getName().endsWith(".p")) total += f.length();
                         if (total > maxUploadFileBytes) {
                             System.err.println("SECURITY: upload refused (413) file total " + total + " > maxuploadfilemb for user=" + uploadUser);
+                            sec("upload_too_large", "file total " + total + " > maxuploadfilemb", 413);
                             if (parts != null) for (File f : parts) if (f.getName().startsWith(prefix) && f.getName().endsWith(".p")) f.delete();
                             responseContent.append("\r\nUPLOAD ERROR: file exceeds maxuploadfilemb\r\n");
                             uploadRejectStatus = HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE;
@@ -604,6 +639,7 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                     // Validate the destination path is within the upload directory
                     if (!isPathSafe(uploadDir, dest)) {
                         System.err.println("SECURITY: Path traversal attempt blocked for: " + fileUpload.getFilename());
+                        sec("path_traversal", "filename=" + fileUpload.getFilename(), 400);
                         responseContent.append("\r\nSECURITY ERROR: Invalid filename rejected\r\n");
                         return;
                     }

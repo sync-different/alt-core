@@ -140,12 +140,26 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
 
     @Override
     public void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) throws Exception {
+        // #3740/#3743: client IP for the security log; auto-blocked IPs are refused before anything else.
+        String secIp = "-";
+        int secPort = 0;
+        try {
+            java.net.InetSocketAddress peer = (java.net.InetSocketAddress) ctx.channel().remoteAddress();
+            secIp = utils.SecurityLog.clientIp(peer.getAddress().getHostAddress(), request.headers().get("CF-Connecting-IP"));
+            secPort = ((java.net.InetSocketAddress) ctx.channel().localAddress()).getPort();
+        } catch (Exception ex) { }
+        if (utils.SecurityStore.isBlocked(secIp)) {
+            sendError(ctx, FORBIDDEN);
+            return;
+        }
+        String secPath = request.method() + " " + request.uri();
         if (!request.decoderResult().isSuccess()) {
             sendError(ctx, BAD_REQUEST);
             return;
         }
 
         if (request.method() != GET) {
+            utils.SecurityLog.event("post_refused", utils.SecurityLog.UNAUTH, secIp, secPort, null, secPath, 405);
             sendError(ctx, METHOD_NOT_ALLOWED);
             return;
         }
@@ -156,6 +170,7 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
         // direct mode. Its other routes never worked (HLS 403: wrong base dir; static paths keep the query
         // string, so nothing is found), and video goes through :8081, so they are refused outright.
         if (!"/getaudio.fn".equals(uri.split("\\?", 2)[0])) {
+            utils.SecurityLog.event("get_refused", utils.SecurityLog.UNAUTH, secIp, secPort, null, secPath, 404);
             sendError(ctx, NOT_FOUND);
             return;
         }
@@ -212,6 +227,7 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
         // {username, "admin"|""} for a valid session, else null (#3733: same session rules as :8081)
         String[] session = sessionOf(uuid);
         if (session == null) {
+            utils.SecurityLog.event("get_refused", utils.SecurityLog.UNAUTH, secIp, secPort, null, secPath, 401);
             sendError(ctx, UNAUTHORIZED);
             return;
         }
@@ -303,6 +319,8 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
             if (audioFile == null || !AUDIO_EXT.matcher(audioFile.getName()).find() || folder == null
                     || !javaapplication1.WebServer.folderAclAllows(folder, session[0], "admin".equals(session[1]), 'r')) {
                 pw("getaudio.fn denied user=" + session[0] + " md5=" + md5requested + " (type or folder ACL)");
+                utils.SecurityLog.event("acl_denied", "admin".equals(session[1]) ? utils.SecurityLog.ADMIN : utils.SecurityLog.AUTH,
+                        secIp, secPort, session[0], secPath + " (not audio, or folder ACL)", 403);
                 sendError(ctx, FORBIDDEN);
                 return;
             }

@@ -83,6 +83,14 @@
             <version>0.23.0</version>
         </dependency>
 
+        <!-- H2 embedded SQL DB for the security activity log (#3741). Pure Java: no native library to
+             sign or extract at runtime. The H2 web console is never started. -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>2.3.232</version>
+        </dependency>
+
         <!-- MapDB for local database operations -->
         <dependency>
             <groupId>org.mapdb</groupId>
