@@ -719,6 +719,38 @@ public class WebServer extends AbstractService {
         }
     }
 
+    // SECURITY (#3074): the session for sUUID if it is still valid (absolute 30 days, idle 24h), else
+    // null; an expired session is evicted. Static so the Netty servers (:8086 audio, :8087 upload) apply
+    // the same expiry as :8081 instead of trusting any uuidmap entry (#3733).
+    public static UserSession sessionIfValid(String sUUID) {
+        if (sUUID == null || sUUID.isEmpty()) return null;
+        UserSession t = uuidmap.get(sUUID);
+        if (t == null) {
+            return null;
+        }
+        final long ABS_MS = 30L * 24 * 60 * 60 * 1000;   // 30 days
+        final long IDLE_MS = 24L * 60 * 60 * 1000;        // 24 hours
+        long now = System.currentTimeMillis();
+        if (now - t.getLoginTime() > ABS_MS || now - t.getLastSeen() > IDLE_MS) {
+            uuidmap.remove(sUUID);
+            pw("[session] expired uuid (age " + ((now - t.getLoginTime())/60000) + "m, idle "
+               + ((now - t.getLastSeen())/60000) + "m) — evicted (#3074)");
+            return null;
+        }
+        t.setLastSeen(now);   // sliding idle window
+        return t;
+    }
+
+    // #3733: static twin of isRequestAdmin, for the Netty servers.
+    public static boolean isAdminUser(String username) {
+        try {
+            User user = (username != null) ? UserCollection.getInstance().getUsersByName(username) : null;
+            return user != null && "admin".equals(user.getRole());
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     /**
      * @param decodedPath The decoded filesystem path to validate
      * @return true if the path is within an allowed directory
@@ -11546,23 +11578,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
     boolean isUUIDValid(String sUUID) {
         //p("Checking UUID: " + sUUID);
-
-        UserSession t = uuidmap.get(sUUID);
-        if (t == null) {
-            return false;
-        }
-        // SECURITY (#3074): expire sessions — absolute 30 days, idle 24h. Evict on expiry.
-        final long ABS_MS = 30L * 24 * 60 * 60 * 1000;   // 30 days
-        final long IDLE_MS = 24L * 60 * 60 * 1000;        // 24 hours
-        long now = System.currentTimeMillis();
-        if (now - t.getLoginTime() > ABS_MS || now - t.getLastSeen() > IDLE_MS) {
-            uuidmap.remove(sUUID);
-            pw("[session] expired uuid (age " + ((now - t.getLoginTime())/60000) + "m, idle "
-               + ((now - t.getLastSeen())/60000) + "m) — evicted (#3074)");
-            return false;
-        }
-        t.setLastSeen(now);   // sliding idle window
-        return true;
+        return sessionIfValid(sUUID) != null;   // SECURITY (#3074): expiry rules live in sessionIfValid
     }
     void sendFilePost(File targ, PrintStream ps) throws IOException {
         InputStream is = null;

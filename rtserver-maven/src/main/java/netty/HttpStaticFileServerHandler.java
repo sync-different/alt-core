@@ -151,7 +151,15 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
         }
 
         String uri = request.uri();
-        
+
+        // SECURITY (#3733): :8086 serves only getaudio.fn, which alt-mobile-ti plays audio_url from in
+        // direct mode. Its other routes never worked (HLS 403: wrong base dir; static paths keep the query
+        // string, so nothing is found), and video goes through :8081, so they are refused outright.
+        if (!"/getaudio.fn".equals(uri.split("\\?", 2)[0])) {
+            sendError(ctx, NOT_FOUND);
+            return;
+        }
+
         String queryString = null;
         if(uri.contains(".fn") && uri.contains("?")) {
             String[] parts = uri.split(".fn\\?", 2);
@@ -201,9 +209,9 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
             }
         }
 
-        boolean loggedin = checkIfLoggedIn(uuid);
-        if(!loggedin){
-
+        // {username, "admin"|""} for a valid session, else null (#3733: same session rules as :8081)
+        String[] session = sessionOf(uuid);
+        if (session == null) {
             sendError(ctx, UNAUTHORIZED);
             return;
         }
@@ -284,7 +292,20 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
             WebFuncs wf = new utils.WebFuncs("");
 
             String sPath = wf.openfile_mobile(md5requested, sFileName, sMD5, LocalIP, sPort, bCloudHosted, ClientIP, dbmode);
-            path = URLDecoder.decode(sPath, "UTF-8");
+            path = (sPath != null) ? URLDecoder.decode(sPath, "UTF-8") : null;
+
+            // SECURITY (#3733): this used to serve ANY indexed file by md5 to any session, public-link
+            // tokens included, ignoring folder ACLs. Now: audio types only (the ones getMediaURL hands out
+            // audio_url links for), and the folder ACL for the session user as in :8081 getfile.fn (#3111).
+            // openfile_mobile returns the path with a trailing '/'; File normalizes it away.
+            File audioFile = (path != null) ? new File(path) : null;
+            String folder = (audioFile != null) ? audioFile.getParent() : null;
+            if (audioFile == null || !AUDIO_EXT.matcher(audioFile.getName()).find() || folder == null
+                    || !javaapplication1.WebServer.folderAclAllows(folder, session[0], "admin".equals(session[1]), 'r')) {
+                pw("getaudio.fn denied user=" + session[0] + " md5=" + md5requested + " (type or folder ACL)");
+                sendError(ctx, FORBIDDEN);
+                return;
+            }
 
         }
 
@@ -448,13 +469,20 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
         }
     }
 
-    private boolean checkIfLoggedIn(String uuid) {
+    private static final Pattern AUDIO_EXT = Pattern.compile("(?i)\\.(mp3|m4a|m4p|wav)$");
+
+    // {username, "admin"|""} if uuid is a valid session, else null. Server mode applies :8081's expiry
+    // (#3074) via WebServer.sessionIfValid; a public-link token is allowed, as on getfile.fn (#3142), and
+    // the folder ACL is then checked as its user. Client mode asks the server (checkuseruuid.fn) and
+    // treats the user as non-admin, since this node cannot see the role.
+    private String[] sessionOf(String uuid) {
         try {
             String sMode = GetConfig("mode", "../scrubber/config/" + "www-rtbackup.properties");
             if(sMode.equals("server")){
-                Object user = HttpStaticFileServer.uuidmap.get(uuid);
-                if(user != null)
-                    return true;
+                javaapplication1.UserSession us = javaapplication1.WebServer.sessionIfValid(uuid);
+                if (us == null) return null;
+                String name = us.getUsername();
+                return new String[] { name, javaapplication1.WebServer.isAdminUser(name) ? "admin" : "" };
             }else{
                 //client
                 String serverip = GetConfig("serverip", "../scrubber/config/" + "serverinfo.properties");
@@ -468,8 +496,8 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
                         HttpEntity entity = response.getEntity();
                         if (entity != null) {
                             String user = EntityUtils.toString(entity);
-                            if (user != null && !user.isEmpty()) {
-                                return true;
+                            if (user != null && !user.trim().isEmpty()) {
+                                return new String[] { user.trim(), "" };
                             }
                         }
                     } catch (ParseException | IOException e) {
@@ -487,7 +515,7 @@ public class HttpStaticFileServerHandler extends SimpleChannelInboundHandler<Ful
         } catch (Exception ex) {
             Logger.getLogger(HttpStaticFileServerHandler.class.getName()).log(Level.SEVERE, null, ex);
         }
-        return false;
+        return null;
     }
 
     @Override

@@ -271,7 +271,8 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                 uploadUser = null;
                 uploadForbidden = false;
                 if (authUuid != null && HttpUploadServer.uuidmap != null) {
-                    Object sessObj = HttpUploadServer.uuidmap.get(authUuid);
+                    // SECURITY (#3074/#3733): same expiry as :8081, not "any uuidmap entry".
+                    Object sessObj = javaapplication1.WebServer.sessionIfValid(authUuid);
                     authenticated = sessObj != null;
                     if (sessObj instanceof javaapplication1.UserSession) {
                         javaapplication1.UserSession us = (javaapplication1.UserSession) sessObj;
