@@ -147,6 +147,34 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
     // refused this upload's targetFolder (the response is then 403 and nothing is saved).
     private String uploadUser = null;
     private boolean uploadForbidden = false;
+    // SECURITY (#3077): non-OK status for this upload (413 too large / 507 disk floor), and the
+    // body bytes seen so far, for transfers without a reliable Content-Length.
+    private HttpResponseStatus uploadRejectStatus = null;
+    private long uploadBytesSeen = 0;
+
+    // #3077 upload limits, from <appendage>config/www-server.properties, re-read at most every 30s:
+    //   maxuploadrequestmb (default 64)  one upload request; uiv5 chunks are 5-20 MB
+    //   minfreediskmb      (default 1024) refuse uploads when the incoming volume has less free space
+    //   maxuploadfilemb    (default 0 = off) total for one file across all of its chunks
+    private static volatile long limitsLoadedAt = 0;
+    private static volatile long maxUploadRequestBytes = 64L << 20;
+    private static volatile long minFreeDiskBytes = 1024L << 20;
+    private static volatile long maxUploadFileBytes = 0;
+    private static void loadUploadLimits(String appendage) {
+        long now = System.currentTimeMillis();
+        if (now - limitsLoadedAt < 30000) return;
+        limitsLoadedAt = now;
+        java.util.Properties p = new java.util.Properties();
+        try (java.io.InputStream in = new java.io.FileInputStream(appendage + "config/www-server.properties")) {
+            p.load(in);
+        } catch (Exception e) { /* defaults */ }
+        maxUploadRequestBytes = mb(p.getProperty("maxuploadrequestmb"), 64);
+        minFreeDiskBytes = mb(p.getProperty("minfreediskmb"), 1024);
+        maxUploadFileBytes = mb(p.getProperty("maxuploadfilemb"), 0);
+    }
+    private static long mb(String v, long dflt) {
+        try { return Math.max(0, Long.parseLong(v.trim())) << 20; } catch (Exception e) { return dflt << 20; }
+    }
 
     private static final HttpDataFactory factory =
             new DefaultHttpDataFactory(DefaultHttpDataFactory.MINSIZE); // Disk if size exceed
@@ -269,6 +297,30 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                     future.addListener(ChannelFutureListener.CLOSE);
                     return;
                 }
+                // SECURITY (#3077): size + free-disk limits, checked before any body is read.
+                String limAppendage = new Appendage().getAppendage();
+                loadUploadLimits(limAppendage);
+                uploadRejectStatus = null;
+                uploadBytesSeen = 0;
+                long declaredLen = HttpHeaders.getContentLength(request, -1);
+                long freeBytes = new File(limAppendage + "../rtserver/incoming").getUsableSpace();
+                HttpResponseStatus early = null;
+                if (maxUploadRequestBytes > 0 && declaredLen > maxUploadRequestBytes) {
+                    early = HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE;
+                } else if (minFreeDiskBytes > 0 && freeBytes > 0 && freeBytes < minFreeDiskBytes) {
+                    early = HttpResponseStatus.INSUFFICIENT_STORAGE;
+                }
+                if (early != null) {
+                    System.err.println("SECURITY: upload refused (" + early.code() + ") user=" + uploadUser
+                            + " declared=" + declaredLen + " free=" + freeBytes);
+                    FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, early);
+                    resp.headers().set(Names.CONTENT_TYPE, "text/plain; charset=UTF-8");
+                    resp.headers().set(Names.CONTENT_LENGTH, 0);
+                    resp.headers().set(Names.ACCESS_CONTROL_ALLOW_ORIGIN, allowedOrigin);
+                    resp.headers().set(Names.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
+                    ctx.channel().writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
+                    return;
+                }
             }
 
             QueryStringDecoder decoderQuery = new QueryStringDecoder(request.getUri());
@@ -322,6 +374,17 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
             if (msg instanceof HttpContent) {
                 // New chunk is received
                 HttpContent chunk = (HttpContent) msg;
+                // SECURITY (#3077): cap the body as it streams (covers chunked transfer / a lying Content-Length).
+                uploadBytesSeen += chunk.content().readableBytes();
+                if (maxUploadRequestBytes > 0 && uploadBytesSeen > maxUploadRequestBytes) {
+                    System.err.println("SECURITY: upload refused (413) mid-stream user=" + uploadUser + " bytes=" + uploadBytesSeen);
+                    uploadRejectStatus = HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE;
+                    responseContent.append("\r\nUPLOAD ERROR: request exceeds maxuploadrequestmb\r\n");
+                    writeResponse(ctx.channel());
+                    ctx.channel().close();
+                    reset();
+                    return;
+                }
                 try {
                     decoder.offer(chunk);
                 } catch (ErrorDataDecoderException e1) {
@@ -520,6 +583,23 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
                         System.out.println("incoming sanitized filename: " + safeFilename);
                     }
 
+                    // SECURITY (#3077): optional per-file total across chunks (maxuploadfilemb; 0 = off).
+                    // Chunks are named upload.<name>.<total>.<idx>.p: sum the parts already received.
+                    if (maxUploadFileBytes > 0 && dest != null && dest.getName().endsWith(".p")) {
+                        String dn = dest.getName();
+                        int cut = dn.lastIndexOf('.', dn.length() - 3);      // strip "<idx>.p"
+                        String prefix = (cut > 0) ? dn.substring(0, cut + 1) : dn;
+                        long total = fileUpload.length();
+                        File[] parts = uploadDir.listFiles();
+                        if (parts != null) for (File f : parts) if (f.getName().startsWith(prefix) && f.getName().endsWith(".p")) total += f.length();
+                        if (total > maxUploadFileBytes) {
+                            System.err.println("SECURITY: upload refused (413) file total " + total + " > maxuploadfilemb for user=" + uploadUser);
+                            if (parts != null) for (File f : parts) if (f.getName().startsWith(prefix) && f.getName().endsWith(".p")) f.delete();
+                            responseContent.append("\r\nUPLOAD ERROR: file exceeds maxuploadfilemb\r\n");
+                            uploadRejectStatus = HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE;
+                            return;
+                        }
+                    }
                     // Validate the destination path is within the upload directory
                     if (!isPathSafe(uploadDir, dest)) {
                         System.err.println("SECURITY: Path traversal attempt blocked for: " + fileUpload.getFilename());
@@ -604,7 +684,8 @@ public class HttpUploadServerHandler extends SimpleChannelInboundHandler<HttpObj
 
         // Build the response object.
         FullHttpResponse response = new DefaultFullHttpResponse(
-                HttpVersion.HTTP_1_1, uploadForbidden ? HttpResponseStatus.FORBIDDEN : HttpResponseStatus.OK, buf); // #3732
+                HttpVersion.HTTP_1_1, uploadRejectStatus != null ? uploadRejectStatus
+                        : (uploadForbidden ? HttpResponseStatus.FORBIDDEN : HttpResponseStatus.OK), buf); // #3732, #3077
         response.headers().set(CONTENT_TYPE, "text/plain; charset=UTF-8");
         // Use the same allowlist logic as channelRead0() — mirror only
         // same-host + known dev origins with Allow-Credentials:true to prevent

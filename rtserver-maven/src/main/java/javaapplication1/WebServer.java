@@ -263,6 +263,36 @@ public class WebServer extends AbstractService {
         else if (k.equals("referer")) h[2] = v;
         else if (k.equals("host")) h[3] = v;
         else if (k.equals("x-forwarded-host")) h[4] = v;
+        else if (k.equals("content-length") && h.length > 5) h[5] = v;   // #3077
+    }
+
+    // SECURITY (#3077): the 8081 POST path only takes small form posts (rpc.php autocomplete, legacy forms),
+    // but it keeps reading an oversized body until the socket times out. Refuse a declared body above
+    // maxpostkb (www-server.properties, default 1024 KB) with 413 before reading it.
+    private static volatile long maxPostLoadedAt = 0;
+    private static volatile long maxPostBytes = 1024L * 1024;
+    // Writes the 413 and closes the socket. Out of line to keep handleClient() under the JVM 64KB limit.
+    static void rejectPost413(PrintStream ps, java.net.Socket sock, String target, String len) {
+        pw("POST rejected --too large (#3077): " + target + " len=" + len);
+        ps.print("HTTP/1.1 413 Payload Too Large\r\nContent-length: 0\r\n\r\n");
+        ps.flush();
+        ps.close();
+        try { sock.close(); } catch (IOException e) { /* closing */ }
+    }
+
+    static boolean postTooLarge(String[] h) {
+        long now = System.currentTimeMillis();
+        if (now - maxPostLoadedAt > 30000) {
+            maxPostLoadedAt = now;
+            long v = 1024;
+            try (InputStream in = new FileInputStream(appendage + "config/www-server.properties")) {
+                Properties p = new Properties(); p.load(in);
+                v = Long.parseLong(p.getProperty("maxpostkb", "1024").trim());
+            } catch (Exception e) { /* default */ }
+            maxPostBytes = Math.max(1, v) * 1024;
+        }
+        if (h == null || h.length < 6 || h[5] == null) return false;
+        try { return Long.parseLong(h[5].trim()) > maxPostBytes; } catch (NumberFormatException e) { return false; }
     }
 
     // "https://a.b:8081/x" or "a.b:8081" -> "a.b" (lowercased; IPv6 literals kept in brackets).
@@ -551,6 +581,31 @@ public class WebServer extends AbstractService {
         } catch (Throwable e) {
             return false;
         }
+    }
+
+    // Endpoints a public-link token may use: it is a per-file serving capability, not a session (#3142).
+    static final java.util.Set<String> PUBLIC_LINK_SCOPE = new java.util.HashSet<>(java.util.Arrays.asList(
+        "getfile.fn", "getfilepart.fn", "getts.fn", "getvideo.m3u8", "getfileinfo.fn"));
+
+    // How this request's session must be demoted before dispatch. Out of line to keep handleClient()
+    // under the JVM 64KB method limit.
+    //   1 = cross-site request to a state-changing endpoint (#3734): run as anonymous, drop the uuid
+    //   2 = public-link token used outside the file-serving endpoints (#3142/#3715): run as anonymous
+    //   0 = no change
+    // The scope is matched on epName, the path's endpoint, never on the query string (#3715).
+    int sessionDemotion(String epName, String fname, String[] csrfH, String sAuthUUID, boolean authenticated) {
+        if (CSRF_PROTECTED.contains(epName) && isCrossSiteRequest(csrfH)) {
+            pw("[csrf] cross-site request to " + epName + " refused (#3734)");
+            return 1;
+        }
+        if (authenticated && sAuthUUID != null) {
+            UserSession usPub = uuidmap.get(sAuthUUID);
+            if (usPub != null && usPub.isPublicLink() && !PUBLIC_LINK_SCOPE.contains(epName)) {
+                pw("[publiclink] token used off file-serving scope on " + fname + " — denied (#3142/#3715)");
+                return 2;
+            }
+        }
+        return 0;
     }
 
     boolean userCanReadFolder(String decodedFolder, String user, boolean isAdmin) {
@@ -1844,7 +1899,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
         boolean bLinux = false;
         boolean bMobile = false;
         boolean bAltRequestHeader = false;   // "X-Alt-Request: 1" — CSRF guard for state-changing uiv5 GETs (setfiletypes-json.fn)
-        String[] csrfH = new String[5];      // #3734 Fetch-Metadata headers, filled by noteCsrfHeader()
+        String[] csrfH = new String[6];      // #3734 Fetch-Metadata headers (+[5] Content-Length, #3077), filled by noteCsrfHeader()
         boolean bIpad = false;
         boolean bIphone = false;
         boolean bAndroid = false;
@@ -3366,30 +3421,9 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     // SECURITY (#3142): a public-link token is a per-file serving capability, not a full
                     // session. Confine it to the file-serving endpoints; for anything else it is treated
                     // as unauthenticated (so it cannot browse/search/enumerate as the target user).
-                    // SECURITY (#3734): a cross-site request to a state-changing endpoint runs as anonymous.
-                    if (CSRF_PROTECTED.contains(epName) && isCrossSiteRequest(csrfH)) {
-                        pw("[csrf] cross-site request to " + epName + " refused (#3734)");
-                        bUserAuthenticated = false;
-                        sAuthUUID = "";
-                    }
-                    if (bUserAuthenticated && sAuthUUID != null) {
-                        UserSession usPub = uuidmap.get(sAuthUUID);
-                        // SECURITY (#3715, hardens #3142): match the scope against the request PATH only,
-                        // not the raw target. `fname` still carries the query string here, so the old
-                        // `epName.equals("getfile.fn")` let a public-link token escape its scope on ANY
-                        // endpoint simply by appending `?x=getfile.fn` (e.g. /cass/query.fn?x=getvideo.m3u8).
-                        // Compare the path basename with endsWith so the query string can't widen the scope.
-                        String pubPath = fname;
-                        int pubQ = pubPath.indexOf('?');
-                        if (pubQ >= 0) pubPath = pubPath.substring(0, pubQ);
-                        if (usPub != null && usPub.isPublicLink()
-                                && !(pubPath.endsWith("getfile.fn") || pubPath.endsWith("getfilepart.fn")
-                                     || pubPath.endsWith("getts.fn") || pubPath.endsWith("getvideo.m3u8")
-                                     || pubPath.endsWith("getfileinfo.fn"))) {
-                            pw("[publiclink] token used off file-serving scope on " + fname + " — denied (#3142/#3715)");
-                            bUserAuthenticated = false;
-                        }
-                    }
+                    // SECURITY (#3734 CSRF, #3715/#3142 public-link scope): demote the session if needed.
+                    int demote = sessionDemotion(epName, fname, csrfH, sAuthUUID, bUserAuthenticated);
+                    if (demote != 0) { bUserAuthenticated = false; if (demote == 1) sAuthUUID = ""; }
 
                     if (epName.equals("getscannewsack.fn") && bUserAuthenticated){ // SECURITY (#3722): was ungated (anon state change)
 
@@ -10284,6 +10318,8 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                     s.close();
                     return;
                 }
+                // SECURITY (#3077): refuse an oversized POST body before reading it.
+                if (postTooLarge(csrfH)) { rejectPost413(ps, s, fname, csrfH[5]); return; }
 
                 String sQueryStringTmp = processPost(ps, nread);
 

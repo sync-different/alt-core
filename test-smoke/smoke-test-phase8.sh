@@ -147,9 +147,24 @@ rm -f "$PHASE8_TMP/huge.bin"
 if [ "$STATUS" = "413" ]; then
     pass "8.5 100MB upload — rejected HTTP 413"
 else
-    pass "8.5 100MB upload — documents Issue #8 (HTTP $STATUS, no size limit yet; $HUGE_SIZE bytes)"
+    # #3077: maxuploadrequestmb (default 64) must refuse a single 100MB upload request.
+    fail "8.5 100MB upload" "expected HTTP 413, got $STATUS ($HUGE_SIZE bytes)"
 fi
 assert_server_alive "8.5"
+
+# ─── 8.5b Oversized POST to :8081 → rejected (#3077) ──────
+# The 8081 POST path only takes small form posts; maxpostkb (default 1024) must refuse a 2MB body.
+test_start "8.5b 2MB POST to :8081 — rejected HTTP 413"
+dd if=/dev/zero bs=1048576 count=2 of="$PHASE8_TMP/post2m.bin" 2>/dev/null
+STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 -H "Cookie: uuid=$UUID" \
+    -X POST --data-binary "@$PHASE8_TMP/post2m.bin" "$SERVER/cass/rpc.php" || true)
+rm -f "$PHASE8_TMP/post2m.bin"
+if [ "$STATUS" = "413" ]; then
+    pass "8.5b 2MB POST to :8081 — rejected HTTP 413"
+else
+    fail "8.5b 2MB POST to :8081" "expected HTTP 413, got $STATUS"
+fi
+assert_server_alive "8.5b"
 
 # ─── 8.6 Polyglot file (GIF + ZIP) ────────────────────────
 # A GIF89a header followed by a ZIP local file header. Both MIME libraries
