@@ -944,7 +944,7 @@ public class WebServer extends AbstractService {
     static int nettyport = 0;
     static int nettyport_post = 0;
 
-    static String password;
+    static String password = "";   // #3265: no longer loaded from config (the retired shared password, #3155)
 
     static int timeshut = 60;
     static boolean bExitAfterTimeshut = false;
@@ -1105,6 +1105,60 @@ public class WebServer extends AbstractService {
 
 
     /* load www-server.properties from java.home */
+    // SECURITY (#3265): remove the retired 'password=' key once. Line-based, so every other line and
+    // comment is kept byte for byte (ISO-8859-1, like any .properties file); temp file + atomic move.
+    static void stripLegacyPasswordKey(File f) {
+        if (f == null || !f.isFile()) return;
+        try {
+            java.nio.charset.Charset cs = java.nio.charset.StandardCharsets.ISO_8859_1;
+            java.util.List<String> kept = new java.util.ArrayList<>();
+            boolean removed = false;
+            for (String l : java.nio.file.Files.readAllLines(f.toPath(), cs)) {
+                String t = l.trim();
+                if (t.startsWith("password=") || t.startsWith("password ") || t.startsWith("password:")) { removed = true; continue; }
+                kept.add(l);
+            }
+            if (!removed) return;
+            java.nio.file.Path tmp = f.toPath().resolveSibling(f.getName() + ".tmp");
+            java.nio.file.Files.write(tmp, kept, cs);
+            java.nio.file.Files.move(tmp, f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            pw("[#3265] removed the retired 'password=' key from " + f.getPath());
+        } catch (Exception e) {
+            pw("[#3265] could not remove the legacy password key from " + f + ": " + e);
+        }
+    }
+
+    // SECURITY (#3265): existing installs keep the legacy uiv3 pages they were installed with
+    // (update_web.sh only refreshes uiv5/dist), and those still carry the retired shared password in
+    // dead pw= params, pw hidden inputs and getconfig.htm's password field. Clear ANY value in those
+    // fields, in these 8 pages only, so the literal never has to appear in code (s4 greps the JAR).
+    static final String[] LEGACY_PW_PAGES = { "echoClient5.htm", "auth.htm", "getconfig.htm", "welcome.htm",
+        "welcome_header.htm", "navbar2_bs.htm", "navbar2_bs_static.htm", "sidebar2_bs.htm" };
+    static void stripLegacyPasswordPages(File webRoot) {
+        if (webRoot == null) return;
+        java.nio.charset.Charset cs = java.nio.charset.StandardCharsets.ISO_8859_1;
+        for (String n : LEGACY_PW_PAGES) {
+            File f = new File(webRoot, "cass" + File.separator + n);
+            if (!f.isFile()) continue;
+            try {
+                String before = new String(java.nio.file.Files.readAllBytes(f.toPath()), cs);
+                String after = before
+                    .replaceAll("(?i)(name=\"pw\"\\s+value=\")[^\"]*(\")", "$1$2")
+                    .replaceAll("(?i)(name=password\\s+value=)[^\\s>]+", "$1\"\"")
+                    .replaceAll("(?i)([?&]pw=)[^&\"'\\s<>]+", "$1");
+                if (after.equals(before)) continue;
+                java.nio.file.Path tmp = f.toPath().resolveSibling(n + ".tmp");
+                java.nio.file.Files.write(tmp, after.getBytes(cs));
+                java.nio.file.Files.move(tmp, f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                pw("[#3265] cleared legacy pw values in " + f.getPath());
+            } catch (Exception e) {
+                pw("[#3265] could not clean " + f + ": " + e);
+            }
+        }
+    }
+
     static void loadProps() throws IOException {
 
         Properties props = new Properties();
@@ -1171,10 +1225,11 @@ public class WebServer extends AbstractService {
                 nettyport_post = Integer.parseInt(r);
             }
 
-            r = props.getProperty("password");
-            if (r != null) {
-                password = r;
-            }
+            // SECURITY (#3265): the retired shared password (#3155) is no longer loaded, and is removed
+            // from an installed config that still carries it (updates never rewrite the appendage config).
+            if (props.containsKey("password")) stripLegacyPasswordKey(f);
+            stripLegacyPasswordKey(new File(appendage + "../rtserver/config/www-server.properties"));   // 2nd installed copy
+            stripLegacyPasswordPages(root);
 
             r = props.getProperty("timeshut");
             if (r != null) {
@@ -3385,7 +3440,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 }
 
                 // SECURITY (#3155, retires #3140): the pw= second factor compared the request param
-                // to a shared, fleet-wide shipped password (xyzzy2011) and gated 8 LEGACY endpoints
+                // to a shared, fleet-wide shipped password and gated 8 LEGACY endpoints
                 // (echoClient4/5/6/7, test4.php, nodestats.htm, cass7.php) — none used by uiv5. Those
                 // endpoints are retired: bPasswordValid is forced false, so every `... && bPasswordValid
                 // && bUserAuthenticated` handler is unreachable and falls through to not-found. The dead
@@ -9209,8 +9264,7 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                 "&numobj=" + sNumObj +
                                 "&dateOld=" + sDateStart +
                                 "&date=" + URLDecoder.decode(sDateStart, "UTF-8") +
-                                "&screenSize=" + sScreenSize +
-                                "&pw=" + password;
+                                "&screenSize=" + sScreenSize;   // #3265: dead pw= param removed
 
                         UserSession us = uuidmap.get(sAuthUUID);
                         if(us == null || !us.isRemote()){
@@ -13067,9 +13121,9 @@ class Worker extends WebServer implements HttpConstants, Runnable {
 
                     if(user.getRole().equals("admin")){
                         adminmenu = "<li class=\"\"><a href=\"./settings.htm\" target=\"SIDEBAR\" onclick=\"openNetwork();\">Settings</a></li>" +
-                                "<li class=\"\"><a href=\"./cass7.php?pw=xyzzy2011\" target=\"MAIN\"><p>Batches</p></a></li>" +
-                                "<li class=\"\"><a href=\"./nodestats.htm?pw=xyzzy2011\" target=\"MAIN\">Nodes</a></li>" +
-                                "<li class=\"\"><a href=\"./backupinfo.php?pw=xyzzy2011\" target=\"MAIN\">Backups</a></li>" +
+                                "<li class=\"\"><a href=\"./cass7.php\" target=\"MAIN\"><p>Batches</p></a></li>" +
+                                "<li class=\"\"><a href=\"./nodestats.htm\" target=\"MAIN\">Nodes</a></li>" +
+                                "<li class=\"\"><a href=\"./backupinfo.php\" target=\"MAIN\">Backups</a></li>" +
                                 "<li class=\"\"><a href=\"./usage.htm\" target=\"MAIN\">Usage</a></li>" +
                                 "<li class=\"\"><a href=\"./shares.htm\" target=\"MAIN\">Shares</a></li>";
                     }

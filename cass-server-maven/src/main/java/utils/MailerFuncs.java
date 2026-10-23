@@ -461,7 +461,7 @@ public class MailerFuncs {
                 String sNumObj = "100";
                 String sFileType = ".photo";
                 String sNumCol = "3";
-                String sPassword = "xyzzy2011";
+                String sPassword = "";   // #3265: the retired shared password; nothing reads pw= any more
                 String sDaysBack = "";
                 String sDateStart = "";
 
