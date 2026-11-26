@@ -45,7 +45,22 @@ export interface Folder {
   md5?: string;
   size?: number; // BE1: file size in bytes (files only; from getfolders-json.fn). 0/undefined for folders.
   video?: boolean; // server's "is video" (catalog Video Files group, minus non-transcodable types like .braw)
+  // SPEC_FOLDER_READY_HINT (#5272): the server's verdict that this file can be downloaded now (it is indexed).
+  // Sent in the listing so the folder view needs no per-file call. Absent on servers older than the feature;
+  // use isFolderFileReady() rather than reading it directly.
+  ready?: boolean;
 }
+
+/**
+ * SPEC_FOLDER_READY_HINT (#5272): is this folder-listing entry a file that can be downloaded now?
+ * Prefers the server's `ready` flag; against an older server that does not send it, a resolved md5 is the
+ * same signal (md5 is empty until the file is indexed).
+ */
+export const isFolderFileReady = (f: Folder | null | undefined): boolean => {
+  if (!f || f.type !== 'file') return false;
+  if (!f.md5 || f.md5 === 'ERROR') return false;
+  return f.ready !== false;
+};
 
 /**
  * Fetch files from the backend with filters and pagination

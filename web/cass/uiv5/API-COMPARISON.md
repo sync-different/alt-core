@@ -129,6 +129,20 @@
 - **Format**: Converts nanosecond timestamps to seconds for video sync
 - **Auto-scroll**: Highlights and scrolls to active segment based on video playback time
 
+### Folder view: ready-to-download hint
+- **API**: `getfolders-json.fn` (the folder listing, `src/services/fileApi.ts` `fetchFolders`). Each entry has
+  `name`, `type`, `md5`, `extension`, `video`, `size` and, for the hint, **`ready`** (boolean).
+- **Meaning**: the listing is the live filesystem, so a file appears as soon as it is on disk. `ready` is true
+  once the file is indexed and can be downloaded (`md5` is empty until then). Always false for folders.
+- **No per-file calls**: the flag travels in the listing. Use `isFolderFileReady()` rather than reading the
+  field directly; against a server that predates the field it falls back to "md5 is present".
+- **Refresh**: `FoldersPage.tsx` re-lists the open folder every 10 s (`FOLDER_REFRESH_MS`), one request per
+  refresh. Subfolder permissions (`getfolderperm.fn`) are cached from the initial load and not re-fetched.
+- **UI**: green check at the bottom-right of the file icon when ready; plain icon otherwise. The info sidebar
+  shows a "not ready yet" note for an un-indexed file and switches to the details and Download button when it
+  becomes ready. Double-click on an un-indexed file does nothing.
+- **Tests**: `test-smoke/smoke-test-phase19-ready-hint.sh`.
+
 ### Chunked Downloads
 - Implemented for single file downloads with progress tracking
 - Uses streaming with chunks for large files

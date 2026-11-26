@@ -4371,6 +4371,12 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                     // BE1 (PROJECT_FOLDER_DOWNLOAD): include file size so folder-download
                                     // enumeration needs no per-file getfileinfo.fn call. Files only; folders -> 0.
                                     long lSize = (sType == "file") ? f.length() : 0L;
+                                    // SPEC_FOLDER_READY_HINT (#5272): "ready" = this file can be downloaded now, i.e. the
+                                    // index resolved an md5 for it. The indexer writes the Standard1 row that getfileinfo.fn
+                                    // reads (ProcessorService "name" attribute) BEFORE the per-filename index getFileMD5
+                                    // reads, so a resolved md5 implies the Download button will work. Sent in this listing
+                                    // so uiv5 needs NO per-file call to draw its ready badge. Files only; folders -> false.
+                                    boolean bReady = (sType == "file") && sMD5gf.length() > 0 && !sMD5gf.equals("ERROR");
                                     result += "{" +
                                             "\"" + "name\"" + ":" + "\""+ sNameEscaped + "\"" +
                                             "," +
@@ -4383,6 +4389,8 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                                             // PROJECT_TAB_ADMIN_FILETYPES M4.4: server decides "is video" from the catalog's
                                             // Video Files group (Cass7Funcs.is_movie), so uiv5's folder view agrees with search.
                                             "\"" + "video\"" + ":" + ((sType == "file") && utils.Cass7Funcs.is_movie(f.getName())) +
+                                            "," +
+                                            "\"" + "ready\"" + ":" + bReady +
                                             "," +
                                             "\"" + "size\"" + ":" + lSize + "}";
                                     sMD5gf = ""; //clear after use
@@ -14364,6 +14372,26 @@ class Worker extends WebServer implements HttpConstants, Runnable {
         }
     }
 
+    // SPEC_FOLDER_READY_HINT (#5272): uiv5 re-lists the open folder every 10 s, so getFileMD5 runs for every
+    // file on every refresh. Its diagnostic lines go to <date>_rtserver.log via pw(); unthrottled, a folder of
+    // files that are not indexed (yet, or ever) would write one line per file per refresh. Log each distinct
+    // key at most once per FOLDERMD5_LOG_EVERY_MS; in between, the line goes to stdout only.
+    private static final long FOLDERMD5_LOG_EVERY_MS = 10L * 60L * 1000L;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> folderMd5LastLogged =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+
+    private void pwFolderMd5(String _key, String _msg) {
+        long now = System.currentTimeMillis();
+        Long last = folderMd5LastLogged.get(_key);
+        if (last != null && (now - last) < FOLDERMD5_LOG_EVERY_MS) {
+            p(_msg);
+            return;
+        }
+        if (folderMd5LastLogged.size() > 5000) folderMd5LastLogged.clear();   // bound the map
+        folderMd5LastLogged.put(_key, now);
+        pw(_msg);
+    }
+
     // Back-compat overload: callers without the file's full path get the name-only behaviour (first match).
     String getFileMD5(String _file) {
         return getFileMD5(_file, null);
@@ -14398,7 +14426,8 @@ class Worker extends WebServer implements HttpConstants, Runnable {
             }
 
             if (candidates.isEmpty()) {
-                pw("[FOLDERMD5] EMPTY md5 for '" + _file + "' — nameKeyExists=" + new File(byName).exists()
+                pwFolderMd5("E|" + (_fullPath != null ? _fullPath : _file),
+                        "[FOLDERMD5] EMPTY md5 for '" + _file + "' — nameKeyExists=" + new File(byName).exists()
                         + " aggExists=" + new File(byExt).exists() + " (.'" + _key + "')");
                 return "";
             }
@@ -14406,7 +14435,10 @@ class Worker extends WebServer implements HttpConstants, Runnable {
             // Common case: one filename -> one content. No path lookup needed.
             if (candidates.size() == 1) {
                 String sMD5 = candidates.get(0);
-                pw("[FOLDERMD5] OK md5=" + sMD5 + " for '" + _file + "' via " + sSource);
+                // SPEC_FOLDER_READY_HINT (#5272): p(), not pw(). uiv5 now re-lists the open folder every 10 s,
+                // and pw() writes to <date>_rtserver.log: one line per file per refresh. The EMPTY / AMBIGUOUS
+                // lines below stay at pw(); those are the ones worth a postmortem.
+                p("[FOLDERMD5] OK md5=" + sMD5 + " for '" + _file + "' via " + sSource);
                 return sMD5;
             }
 
@@ -14417,15 +14449,17 @@ class Worker extends WebServer implements HttpConstants, Runnable {
                 String wantCanon = canonicalizeQuietly(_fullPath);
                 for (String m : candidates) {
                     if (pathMatchesMD5(m, wantCanon)) {
-                        pw("[FOLDERMD5] OK md5=" + m + " for '" + _file + "' via " + sSource
+                        p("[FOLDERMD5] OK md5=" + m + " for '" + _file + "' via " + sSource
                                 + " [path-disambiguated among " + candidates.size() + " candidates]");
                         return m;
                     }
                 }
-                pw("[FOLDERMD5] AMBIGUOUS unresolved for '" + _file + "' path='" + _fullPath + "' — "
+                pwFolderMd5("A|" + _fullPath,
+                        "[FOLDERMD5] AMBIGUOUS unresolved for '" + _file + "' path='" + _fullPath + "' — "
                         + candidates.size() + " md5 candidates, none matched a Super2/paths entry; using first");
             } else {
-                pw("[FOLDERMD5] AMBIGUOUS for '" + _file + "' — " + candidates.size()
+                pwFolderMd5("A|" + _file,
+                        "[FOLDERMD5] AMBIGUOUS for '" + _file + "' — " + candidates.size()
                         + " md5 candidates and no path provided; using first");
             }
             return candidates.get(0);

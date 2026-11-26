@@ -428,6 +428,16 @@ export function FolderInfoSidebar() {
                   </>
                 )}
 
+                {/* SPEC_FOLDER_READY_HINT (#5272): the file is on disk but not indexed yet, so there are no
+                    details and no Download button to show. Say so instead of leaving the panel empty. The
+                    folder view re-selects the file when it becomes ready, which loads the details above. */}
+                {isFile && !selectedFolder?.md5 && (
+                  <Alert severity="info" sx={{ mt: 2 }} data-testid="folder-file-not-ready">
+                    Not ready to download yet. alt-core is still indexing this file; the Download button
+                    appears here when it is ready.
+                  </Alert>
+                )}
+
                 {/* Fallback: Show MD5 if no file info loaded yet */}
                 {isFile && !fileInfo && selectedFolder?.md5 && (
                   <Typography

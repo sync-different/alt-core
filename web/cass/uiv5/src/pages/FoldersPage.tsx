@@ -2,9 +2,9 @@
  * Folders Page - Desktop-style folder browser
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { Box, Typography, Card, CardContent, CircularProgress, IconButton, Button, Menu, MenuItem, Checkbox } from '@mui/material';
+import { Box, Typography, Card, CardContent, CircularProgress, IconButton, Button, Menu, MenuItem, Checkbox, Tooltip } from '@mui/material';
 import {
   Folder as FolderIcon,
   InsertDriveFile as FileIcon,
@@ -16,8 +16,9 @@ import {
   Image as ImageIcon,
   VideoFile as VideoIcon,
   AudioFile as AudioIcon,
+  CheckCircle as ReadyIcon,
 } from '@mui/icons-material';
-import { fetchFolders, enumerateFolder } from '../services/fileApi';
+import { fetchFolders, enumerateFolder, isFolderFileReady } from '../services/fileApi';
 import { checkFolderPermission } from '../services/folderPermissionApi';
 import { ImageViewer } from '../features/media/ImageViewer';
 import { VideoPlayer } from '../features/media/VideoPlayer';
@@ -34,6 +35,11 @@ import { selectFolder, selectSelectedFolder, selectIsSidebarOpen } from '../stor
 import type { AppDispatch } from '../store/store';
 import type { Folder } from '../services/fileApi';
 import type { File } from '../types/models';
+
+// SPEC_FOLDER_READY_HINT (#5272): how often the open folder is re-listed in the background, so a file's
+// ready badge appears (and newly arrived files show up) without the user navigating away and back.
+// One getfolders-json.fn request per tick, whatever the folder size.
+const FOLDER_REFRESH_MS = 10_000;
 
 export function FoldersPage() {
   const dispatch = useDispatch<AppDispatch>();
@@ -52,6 +58,17 @@ export function FoldersPage() {
   // Computed lazily when a folder is selected, cached so deselect/reselect doesn't re-walk.
   // value: { loading } while enumerating, then { files, bytes }.
   const [folderStats, setFolderStats] = useState<Record<string, { loading?: boolean; files?: number; bytes?: number }>>({});
+
+  // SPEC_FOLDER_READY_HINT (#5272) — background refresh bookkeeping.
+  // permissionCacheRef: subfolder path -> permission from the last full load. A background refresh reuses it,
+  //   so a refresh is ONE request and not one more per subfolder (getfolderperm.fn).
+  // currentFolderRef: the folder on screen now; a refresh that returns after the user navigated is dropped.
+  // refreshInFlightRef: never stack a refresh on top of one still running.
+  // lastListingRef: the last listing applied, serialised; an unchanged refresh re-renders nothing.
+  const permissionCacheRef = useRef<Map<string, string>>(new Map());
+  const currentFolderRef = useRef<string>('scanfolders');
+  const refreshInFlightRef = useRef(false);
+  const lastListingRef = useRef<string>('');
 
   // Notify context that we're on the Folders page and update current folder
   useEffect(() => {
@@ -109,10 +126,29 @@ export function FoldersPage() {
   const folderSelection = useFolderFileSelection(folders);
 
   useEffect(() => {
+    currentFolderRef.current = currentFolder;
     loadFolders(currentFolder);
     // Clear multi-select on folder change (per spec Q2 — selection is tied
     // to the visible list, like the file view).
     folderSelection.deselectAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentFolder]);
+
+  // SPEC_FOLDER_READY_HINT (#5272): re-list the open folder every FOLDER_REFRESH_MS. Keeps running while the
+  // folder is on screen (new files can arrive at any time), skips while the tab is hidden, and refreshes at
+  // once when the tab becomes visible again.
+  useEffect(() => {
+    const tick = () => {
+      if (document.hidden) return;
+      loadFolders(currentFolder, { silent: true });
+    };
+    const timer = setInterval(tick, FOLDER_REFRESH_MS);
+    const onVisible = () => { if (!document.hidden) tick(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentFolder]);
 
@@ -149,13 +185,22 @@ export function FoldersPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [folderSelection.selectedCount, folders]);
 
-  const loadFolders = async (sFolder: string) => {
+  // silent = background refresh (SPEC_FOLDER_READY_HINT #5272): one request, no spinner, no error banner,
+  // cached subfolder permissions, and no state change when the listing is identical to the one on screen.
+  const loadFolders = async (sFolder: string, opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    if (silent) {
+      if (refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+    }
     try {
       // Don't show loading spinner on navigation, only on initial load
-      if (folders.length === 0) {
+      if (!silent && folders.length === 0) {
         setLoading(true);
       }
       const data = await fetchFolders(sFolder);
+      // The user navigated while this was in flight: this listing is for a folder no longer on screen.
+      if (currentFolderRef.current !== sFolder) return;
 
       // Filter folders by permission (only filter folders, not files)
       const foldersOnly = data.filter((f) => f.type !== 'file');
@@ -166,7 +211,11 @@ export function FoldersPage() {
         foldersOnly.map(async (folder) => {
           // Build the full path for permission check
           const folderPath = sFolder === 'scanfolders' ? folder.name : `${sFolder}/${folder.name}`;
-          const permission = await checkFolderPermission(folderPath);
+          // A background refresh reuses the permission from the last full load; only a subfolder that has
+          // appeared since then costs a getfolderperm.fn call.
+          const cached = silent ? permissionCacheRef.current.get(folderPath) : undefined;
+          const permission = cached !== undefined ? cached : await checkFolderPermission(folderPath);
+          permissionCacheRef.current.set(folderPath, permission);
           return { folder, permission };
         })
       );
@@ -176,10 +225,15 @@ export function FoldersPage() {
         .filter(({ permission }) => permission !== 'none')
         .map(({ folder }) => folder);
 
-      setFolders([...allowedFolders, ...filesOnly]);
+      if (currentFolderRef.current !== sFolder) return;   // navigated during the permission checks
+      const listing = [...allowedFolders, ...filesOnly];
+      const serialised = sFolder + '\n' + JSON.stringify(listing);
+      if (silent && serialised === lastListingRef.current) return;   // nothing changed: re-render nothing
+      lastListingRef.current = serialised;
+      setFolders(listing);
 
-      // Extract image files for the viewer
-      const images = data.filter(f => f.type === 'file' && getFileGroup(f.name, f.video) === 'photo').map(f => ({
+      // Extract image files for the viewer (ready ones only: the viewer addresses a file by its md5)
+      const images = data.filter(f => isFolderFileReady(f) && getFileGroup(f.name, f.video) === 'photo').map(f => ({
         nickname: f.md5!,
         name: decodeFolderName(f.name),
         file_ext: f.name.substring(f.name.lastIndexOf('.')),
@@ -200,11 +254,25 @@ export function FoldersPage() {
       setError(null);
     } catch (err: any) {
       console.error('Failed to fetch folders:', err);
-      setError(err.message || 'Failed to load folders');
+      // A failed background refresh keeps what is on screen; the next tick tries again.
+      if (!silent) setError(err.message || 'Failed to load folders');
     } finally {
-      setLoading(false);
+      if (silent) refreshInFlightRef.current = false;
+      else setLoading(false);
     }
   };
+
+  // SPEC_FOLDER_READY_HINT (#5272): keep the info sidebar in step with a refresh. If the file selected in the
+  // sidebar became ready (its md5 resolved) while it was open, re-select it with the new md5 so the sidebar
+  // loads its details and shows the Download button without the user clicking again.
+  useEffect(() => {
+    if (!isSidebarOpen || !selectedFolder || selectedFolder.type !== 'file') return;
+    const current = folders.find((f) => f.type === 'file' && f.name === selectedFolder.name);
+    if (!current) return;
+    if ((current.md5 || '') === (selectedFolder.md5 || '') && isFolderFileReady(current) === isFolderFileReady(selectedFolder)) return;
+    dispatch(selectFolder({ ...selectedFolder, md5: current.md5, ready: current.ready, size: current.size }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [folders]);
 
   // function declarations are hoisted; arrow consts aren't. folderToFile
   // (below) uses these during the first render via useMemo, which would
@@ -395,6 +463,10 @@ export function FoldersPage() {
   const handleFolderClick = (folder: Folder) => {
     console.log('Item clicked:', folder);
 
+    // SPEC_FOLDER_READY_HINT (#5272): a file that is not indexed yet has nothing to open or download. Without
+    // this guard it fell through to the folder branch below and the page tried to navigate INTO the file.
+    if (folder.type === 'file' && !isFolderFileReady(folder)) return;
+
     if (folder.type === 'file' && folder.md5) {
       const file = folderToFile(folder);
       if (!file) return;
@@ -503,6 +575,7 @@ export function FoldersPage() {
       count: folder.count,
       type: folder.type,
       md5: folder.md5,
+      ready: folder.ready,
     }));
   };
 
@@ -852,14 +925,35 @@ export function FoldersPage() {
                     textAlign: 'center',
                   }}
                 >
-                  <Icon
-                    sx={{
-                      fontSize: 64,
-                      color,
-                      mb: 1,
-                      filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.3))',
-                    }}
-                  />
+                  {/* Icon + SPEC_FOLDER_READY_HINT (#5272) ready badge: a green check at the icon's
+                      bottom-right corner once the file can be downloaded. Not-ready files show the plain icon. */}
+                  <Box sx={{ position: 'relative', display: 'inline-flex', mb: 1 }}>
+                    <Icon
+                      sx={{
+                        fontSize: 64,
+                        color,
+                        filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.3))',
+                      }}
+                    />
+                    {isFolderFileReady(folder) && (
+                      <Tooltip title="Ready to download" arrow>
+                        <ReadyIcon
+                          className="folder-file-ready-badge"
+                          aria-label="Ready to download"
+                          sx={{
+                            position: 'absolute',
+                            right: 2,
+                            bottom: 2,
+                            fontSize: 22,
+                            color: '#22C55E',
+                            backgroundColor: 'white',
+                            borderRadius: '50%',
+                            boxShadow: '0 1px 3px rgba(0,0,0,0.5)',
+                          }}
+                        />
+                      </Tooltip>
+                    )}
+                  </Box>
                 <Typography
                   variant="caption"
                   sx={{

@@ -24,18 +24,18 @@ cd test-smoke
 ## Usage
 
 ```bash
-# Run all 219 tests across 15 phases
+# Run all 248 tests across 18 phases
 ./smoke-test.sh
 
 # Individual phases (counts shown match what each script contains)
 ./smoke-test-phase1.sh       # Core API endpoints (26 tests)
-./smoke-test-phase2.sh       # Security + uiv5 API (24 tests)
+./smoke-test-phase2.sh       # Security + uiv5 API (25 tests)
 ./smoke-test-phase3.sh       # Security hardening (15 tests)
 ./smoke-test-phase4.sh       # Upload security (10 tests)
 ./smoke-test-phase5.sh       # Fuzz testing (15 tests)
 ./smoke-test-phase6.sh       # Upload/download functional (14 tests)
 ./smoke-test-phase7.sh       # Index lifecycle (12 tests)
-./smoke-test-phase8.sh       # Upload content & policy (12 tests)
+./smoke-test-phase8.sh       # Upload content & policy (13 tests)
 ./smoke-test-phase9.sh       # Session & auth lifecycle (14 tests)
 ./smoke-test-phase10.sh      # HTTP protocol hardening (13 tests)
 ./smoke-test-phase11.sh      # DoS resistance (7 tests)
@@ -43,6 +43,9 @@ cd test-smoke
 ./smoke-test-phase13.sh      # Admin user management CRUD (19 tests)
 ./smoke-test-phase15.sh      # Admin file types endpoints (18 tests)
 ./smoke-test-phase16.sh      # File types end to end: scan/index/transcode/stream (10 tests)
+./smoke-test-phase18-activity.sh    # Security activity log + auto-block (17 tests)
+./smoke-test-phase19-ready-hint.sh  # Folder view ready-to-download hint (4 tests)
+./smoke-test-phase14-ffmpeg-rce.sh  # ffmpeg filename command injection (2 tests, ~2 min)
 
 # Flags (work with all scripts)
 ./smoke-test-phase1.sh --verbose    # Show response body snippets
@@ -67,13 +70,13 @@ PHASE9_SKIP_RATELIMIT=1 ./smoke-test.sh
 | Phase | Tests | Scope | Runtime |
 |------:|------:|-------|---------|
 | 1 | 26 | Core API endpoints — auth, search, files, tags, folders, chat, NPE regression | ~5s |
-| 2 | 24 | Security gates + uiv5 API — sharing, transcript, folder traversal, UUID probing | ~15s |
+| 2 | 25 | Security gates + uiv5 API — sharing, transcript, folder traversal, UUID probing | ~15s |
 | 3 | 15 | Security hardening — shutdown, config, file oracle, info disclosure, Base64 path traversal | ~5s |
 | 4 | 10 | Upload security — path traversal, null bytes, empty filenames, dotfiles, chunked metadata | ~3s |
 | 5 | 15 | Fuzz / malformed inputs — oversized params, malformed JSON, XSS, null bytes, unicode | ~5s |
 | 6 | 14 | Upload/download functional — 3 upload paths, content integrity, chunked download, X-Chunk-MD5 | ~2 min |
 | 7 | 12 | Index lifecycle — upload → index → query → delete | ~2 min |
-| 8 | 12 | Upload content & policy validation — auth gates, scanner payloads, extension tricks, header injection | ~90s |
+| 8 | 13 | Upload content & policy validation — auth gates, scanner payloads, extension tricks, header injection | ~90s |
 | 9 | 14 | Session & authentication lifecycle — UUID entropy, logout invalidation, cookie flags, rate limit | ~60s (+5min IP lockout) |
 | 10 | 13 | HTTP protocol & response hardening — CRLF, CORS, smuggling, security headers | ~10s |
 | 11 | 7 | DoS resistance — concurrent load, parser DoS, orphan cleanup, unbounded result sets | ~45s |
@@ -81,8 +84,10 @@ PHASE9_SKIP_RATELIMIT=1 ./smoke-test.sh
 | 13 | 19 | Admin user management — list/create/delete users, edit email/password, admin gating, session invalidation on password change | ~10s |
 | 15 | 18 | Admin file types endpoints — getfiletypes/setfiletypes admin gating, X-Alt-Request CSRF header, 409/400 validation, exact keys (docx ≠ doc), add/remove admin-added types, byte-exact round trip; snapshots + restores FileExtensions config | ~5s |
 | 16 | 10 | File types end to end — generated avi/webm/wmv/mxf(10-bit 4:2:2)/braw dropped in a scan root: indexed, grouped as video, transcoded to 4:2:0 HLS, MXF streams; .braw index-only; folder video flags; removed type stops indexing new files. Needs ffmpeg (`$REPO_ROOT/ffmpeg` or PATH) | ~1-2 min |
-| **Total** | **219** | | **~5 min** |
-| 14 *(manual)* | 2 | ffmpeg filename command-injection RCE (RCE-FINDINGS Finding 3) — 14.1 control transcode reaches the ffmpeg sink; 14.2 uploads a quote-injecting filename and polls ~50s for a `touch <sentinel>` (sentinel = vulnerable). LOCAL instance only | ~1 min |
+| 18 | 17 | Security activity log — activity endpoint gating, event logging, filters (port/status), auto-block on probe burst with its never-block rules | ~10s |
+| 19 | 4 | Folder view ready-to-download hint — `getfolders-json.fn` lists a new file at once with `ready:false`, flips it to `ready:true` once indexed (same call, no per-file request); at that moment `getfileinfo.fn` and `getfile.fn` both work; folders are never ready | ~40s |
+| **Total** | **248** | all phases below and above, including 14 | **~9-15 min** |
+| 14 | 2 | ffmpeg filename command-injection RCE (RCE-FINDINGS Finding 3) — 14.1 control transcode reaches the ffmpeg sink; 14.2 uploads a quote-injecting filename and polls ~50s for a `touch <sentinel>` (sentinel = vulnerable). LOCAL instance only | ~1 min |
 
 Phase 11 shows 7 (not 8) because test 11.7 was removed 2026-04-17 after being superseded by 9.14.
 
@@ -90,7 +95,7 @@ Phase 11 shows 7 (not 8) because test 11.7 was removed 2026-04-17 after being su
 
 | File | Purpose |
 |------|---------|
-| `smoke-test.sh` | Master runner — sequences phases 1-8, 10, 11, 12, 13, 15, 16, 9 (Phase 9 runs last; phase 14 is manual) |
+| `smoke-test.sh` | Master runner — sequences phases 1-8, 10, 11, 12, 13, 15, 16, 18, 19, 14, 9 (Phase 9 runs last) |
 | `smoke-common.sh` | Shared helpers: auth, env detection (DEV/PROD/REMOTE), WAF awareness, colored output |
 | `smoke-test-phase<N>.sh` | One script per phase, runnable standalone |
 | `CreateDeleteNotification.java` | Phase 7 helper — writes a `.D_` deletion record into `incoming/` (compiled on first run into `test-files/`, gitignored) |
@@ -213,6 +218,8 @@ Phases 8-12 were added 2026-04-12 through 2026-04-17 in response to a demo-serve
 
 | Environment | Date | Result | Notes |
 |-------------|------|--------|-------|
+| DEV (localhost, `feat/folder-ready-hint`) | 2026-11-26 | 248/248 PASS | 18 phases incl. new phase 19 (4/4). Phases 6 and 16 passed on rerun: the first full run hit a 214 s processor stall caused by deleting a 1,000-file test folder, and a missing `alt-core/ffmpeg` |
+| PROD (macOS, notarized 2026112600) | 2026-11-26 | 240/240 PASS | 17 phases in 8m 38s on the stapled, hardened-runtime build |
 | DEV (localhost, `main` e7ab01c) | 2026-10-07 | 218/219 → phase 16 fixed, 10/10 ×2 | 15 phases in 5m08s; 16.9 race (scan pass in flight during the save) fixed in e7ab01c |
 | PROD (Windows 11, MSI 2026100600) | 2026-10-06 | 191/191 PASS | 13 phases, 5m 51s, after the tray update from 2026093000 (POWER25) |
 | DEV (localhost, `main` eec85d3) | 2026-10-06 | 191/191 PASS + phase 14 PASS | 13 phases in 3m 57s; same build passed `test-security/security-gate.sh` (d0 re-runs phases 2/3/9/10 through the tunnel proxy) |
