@@ -24,7 +24,7 @@ cd test-smoke
 ## Usage
 
 ```bash
-# Run all 248 tests across 18 phases
+# Run all 244 tests across 18 phases
 ./smoke-test.sh
 
 # Individual phases (counts shown match what each script contains)
@@ -86,7 +86,7 @@ PHASE9_SKIP_RATELIMIT=1 ./smoke-test.sh
 | 16 | 10 | File types end to end — generated avi/webm/wmv/mxf(10-bit 4:2:2)/braw dropped in a scan root: indexed, grouped as video, transcoded to 4:2:0 HLS, MXF streams; .braw index-only; folder video flags; removed type stops indexing new files. Needs ffmpeg (`$REPO_ROOT/ffmpeg` or PATH) | ~1-2 min |
 | 18 | 17 | Security activity log — activity endpoint gating, event logging, filters (port/status), auto-block on probe burst with its never-block rules | ~10s |
 | 19 | 4 | Folder view ready-to-download hint — `getfolders-json.fn` lists a new file at once with `ready:false`, flips it to `ready:true` once indexed (same call, no per-file request); at that moment `getfileinfo.fn` and `getfile.fn` both work; folders are never ready | ~40s |
-| **Total** | **248** | all phases below and above, including 14 | **~9-15 min** |
+| **Total** | **244** | all phases below and above, including 14 | **~9-15 min** |
 | 14 | 2 | ffmpeg filename command-injection RCE (RCE-FINDINGS Finding 3) — 14.1 control transcode reaches the ffmpeg sink; 14.2 uploads a quote-injecting filename and polls ~50s for a `touch <sentinel>` (sentinel = vulnerable). LOCAL instance only | ~1 min |
 
 Phase 11 shows 7 (not 8) because test 11.7 was removed 2026-04-17 after being superseded by 9.14.
@@ -218,7 +218,8 @@ Phases 8-12 were added 2026-04-12 through 2026-04-17 in response to a demo-serve
 
 | Environment | Date | Result | Notes |
 |-------------|------|--------|-------|
-| DEV (localhost, `feat/folder-ready-hint`) | 2026-11-26 | 248/248 PASS | 18 phases incl. new phase 19 (4/4). Phases 6 and 16 passed on rerun: the first full run hit a 214 s processor stall caused by deleting a 1,000-file test folder, and a missing `alt-core/ffmpeg` |
+| DEV (localhost, `feat/folder-ready-hint`) | 2026-11-26 | 244/244 PASS | 18 phases incl. new phase 19 (4/4). Phases 6 and 16 passed on rerun: the first full run hit a 214 s processor stall caused by deleting a 1,000-file test folder, and a missing `alt-core/ffmpeg` |
+| PROD (macOS, notarized 2026112601, `main` 84d7437) | 2026-11-26 | 244/244 PASS | 18 phases in 10m 04s, single uninterrupted run, incl. phase 19 4/4 |
 | PROD (macOS, notarized 2026112600) | 2026-11-26 | 240/240 PASS | 17 phases in 8m 38s on the stapled, hardened-runtime build |
 | DEV (localhost, `main` e7ab01c) | 2026-10-07 | 218/219 → phase 16 fixed, 10/10 ×2 | 15 phases in 5m08s; 16.9 race (scan pass in flight during the save) fixed in e7ab01c |
 | PROD (Windows 11, MSI 2026100600) | 2026-10-06 | 191/191 PASS | 13 phases, 5m 51s, after the tray update from 2026093000 (POWER25) |
